@@ -217,7 +217,7 @@
       object-fit: contain;
       display: block;
     }
-    #liveVideo { display: none; background: #030712; }
+    #liveVideo, #liveStream { display: none; background: #030712; }
     #overlayCanvas {
       position: absolute; inset: 0;
       width: 100%; height: 100%;
@@ -571,7 +571,7 @@
         <div class="stage-card">
           <div class="video-stage" id="videoStage">
             <video id="liveVideo" autoplay muted playsinline></video>
-            <img id="liveStream" src="" alt="Realtime Live Stream" />
+            <img id="liveStream" alt="Realtime Live Stream" />
             <canvas id="overlayCanvas"></canvas>
 
             <div class="hud-top">

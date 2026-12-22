@@ -221,6 +221,7 @@ const streamState = {
 };
 
 let go2rtcProc = null;
+let go2rtcFfmpegFailures = 0;
 let ffmpegProc = null;
 let detectorProc = null;
 let detectorReady = false;
@@ -335,7 +336,9 @@ async function stopAll() {
 
 function writeGo2rtcConfig() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  const rtsp = config.rtspUrl.trim();
+  const rawRtsp = config.rtspUrl.trim();
+  // Disable backchannel & prefer TCP for broad IP camera compatibility
+  const rtspWithOpts = rawRtsp.includes("#") ? rawRtsp : `${rawRtsp}#backchannel=0`;
   const yaml = [
     "api:",
     `  listen: "${GO2RTC_API_HOST}:${GO2RTC_API_PORT}"`,
@@ -347,7 +350,7 @@ function writeGo2rtcConfig() {
     "  level: warn",
     "streams:",
     `  ${GO2RTC_STREAM_NAME}:`,
-    `    - ${JSON.stringify(rtsp)}`,
+    `    - ${JSON.stringify(rtspWithOpts)}`,
     ""
   ].join("\n");
   fs.writeFileSync(GO2RTC_CONFIG_PATH, yaml, "utf8");
@@ -446,10 +449,16 @@ function startFfmpeg() {
   streamState.lastError = "";
   streamState.startedAt = new Date().toISOString();
 
-  // When go2rtc handles live H.264 passthrough, pull from local restream at low FPS strictly for AI!
-  const usingGo2rtc = Boolean(go2rtcProc && streamState.mode === "go2rtc" && streamState.go2rtcStatus === "running");
+  // When go2rtc handles live H.264 passthrough, pull video-only from local restream at low FPS strictly for AI.
+  // If local restream fails (e.g. 400 Bad Request), automatically fall back to direct camera RTSP.
+  const usingGo2rtc = Boolean(
+    go2rtcProc &&
+    streamState.mode === "go2rtc" &&
+    streamState.go2rtcStatus === "running" &&
+    go2rtcFfmpegFailures < 1
+  );
   const inputUrl = usingGo2rtc
-    ? `rtsp://${GO2RTC_API_HOST}:${GO2RTC_RTSP_PORT}/${GO2RTC_STREAM_NAME}`
+    ? `rtsp://${GO2RTC_API_HOST}:${GO2RTC_RTSP_PORT}/${GO2RTC_STREAM_NAME}?video`
     : config.rtspUrl.trim();
   const targetDetectFps = Math.min(10, Math.max(1, Number(config.detectFps) || 4));
   const fps = usingGo2rtc
@@ -526,8 +535,17 @@ function startFfmpeg() {
       streamState.status = "stopped";
       return;
     }
+    const errText = stderrBuf.trim().split("\n").slice(-2).join(" | ") || `FFmpeg exit (${code || signal})`;
+    if (usingGo2rtc && (errText.includes("400") || errText.includes("404") || errText.includes("Connection refused"))) {
+      go2rtcFfmpegFailures += 1;
+      console.warn("go2rtc restream rejected FFmpeg, falling back to direct RTSP:", errText);
+      if (config.streamEnabled && config.rtspUrl.trim()) {
+        restartFfmpegTimer = setTimeout(startFfmpeg, 1000);
+        return;
+      }
+    }
     streamState.status = "error";
-    streamState.lastError = stderrBuf.trim().split("\n").slice(-2).join(" | ") || `FFmpeg exit (${code || signal})`;
+    streamState.lastError = errText;
     if (config.streamEnabled && config.rtspUrl.trim()) {
       restartFfmpegTimer = setTimeout(startFfmpeg, 4000);
     }
@@ -675,6 +693,7 @@ function startDetector() {
 async function restartAll() {
   await stopAll();
   intentionalStop = false;
+  go2rtcFfmpegFailures = 0;
   await startGo2rtc();
   startFfmpeg();
   startDetector();
