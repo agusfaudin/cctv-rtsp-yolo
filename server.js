@@ -417,8 +417,9 @@ function startDetector() {
   detectorBusy = false;
   lastDetectSentAt = 0;
 
-  const detectFps = Math.min(20, Math.max(1, Number(config.detectFps) || 8));
-  const ortThreads = Math.max(2, Math.min(4, os.cpus().length - 1));
+  const detectFps = Math.min(20, Math.max(1, Number(config.detectFps) || 4));
+  // Reserve cores for FFmpeg/Node on 4-core SBCs (e.g. Orange Pi Zero 3) so live stream stays smooth
+  const ortThreads = os.cpus().length <= 4 ? 2 : Math.min(4, os.cpus().length - 1);
   const proc = spawn(VENV_PYTHON, [DETECTOR_SCRIPT], {
     env: {
       ...process.env,

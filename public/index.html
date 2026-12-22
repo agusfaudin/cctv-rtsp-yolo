@@ -490,7 +490,7 @@
     .card h3 { font-size: 1rem; margin-bottom: 14px; font-weight: 600; }
     .form-group { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
     label { font-size: 0.8rem; color: var(--text-dim); font-weight: 500; }
-    input[type="text"], input[type="number"], select {
+    input[type="text"], input[type="password"], input[type="number"], select {
       background: var(--bg-elevated);
       color: var(--text);
       border: 1px solid var(--border-strong);
@@ -499,6 +499,9 @@
       font-size: 0.88rem;
       width: 100%;
       outline: none;
+    }
+    input::placeholder {
+      color: rgba(148, 163, 184, 0.55);
     }
     input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow); }
     input[type="range"] { width: 100%; accent-color: var(--accent); }
@@ -964,12 +967,17 @@
       }
     }
 
+    let lastDetectorInputSize = "";
+
     function updateAiPerfPill(fps, inferMs, inputSize) {
       const pill = document.getElementById("aiPerfPill");
       const val = document.getElementById("aiPerfVal");
+      if (inputSize) lastDetectorInputSize = inputSize;
       if (typeof fps === "number" && fps > 0) {
-        const sz = inputSize ? ` (${inputSize})` : "";
-        val.textContent = `${fps.toFixed(1)} FPS • ${Math.round(inferMs || 0)} ms${sz}`;
+        val.textContent = `${fps.toFixed(1)} FPS • ${Math.round(inferMs || 0)} ms`;
+        pill.title = lastDetectorInputSize
+          ? `Kecepatan AI aktual • Model ${lastDetectorInputSize}`
+          : "Kecepatan & latensi inferensi AI aktual";
         if (fps >= 4) {
           pill.className = "pill running";
         } else if (fps >= 1.5) {
@@ -979,7 +987,8 @@
         }
       } else {
         pill.className = "pill";
-        val.textContent = inputSize ? `Model ${inputSize}` : "AI Speed: -";
+        val.textContent = lastDetectorInputSize ? `Model ${lastDetectorInputSize}` : "AI Speed: -";
+        pill.title = "Kecepatan & latensi inferensi AI aktual";
       }
     }
 
@@ -1027,7 +1036,7 @@
         if (msg.counts) updateCountsUI(msg.counts);
         if (Array.isArray(msg.recentPeople)) renderRecentPeople(msg.recentPeople);
         if (typeof msg.detectFpsActual === "number" && msg.detectFpsActual > 0) {
-          updateAiPerfPill(msg.detectFpsActual, msg.inferMs, "");
+          updateAiPerfPill(msg.detectFpsActual, msg.inferMs, lastDetectorInputSize);
         }
         if (msg.boxes) {
           latestBoxes = msg.boxes;
