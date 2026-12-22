@@ -572,7 +572,7 @@
       <div class="status-pills">
         <span id="streamPill" class="pill"><i class="dot"></i><span>Stream: Stopped</span></span>
         <span id="aiPill" class="pill"><i class="dot"></i><span>AI: Stopped</span></span>
-        <span id="aiPerfPill" class="pill" title="Kecepatan & latensi inferensi AI aktual"><span id="aiPerfVal">AI Speed: -</span></span>
+        <span id="aiPerfPill" class="pill" style="display:none;" title="Kecepatan & latensi inferensi AI aktual"><span id="aiPerfVal">AI Speed: -</span></span>
         <span class="pill">
           <span>CPU <b id="cpuVal">0%</b></span>
           <span class="mini-bar"><i id="cpuBar"></i></span>
@@ -809,6 +809,10 @@
             <label class="check-card">
               <input type="checkbox" id="detectorEnabled" checked />
               <span style="font-size:0.86rem;">Aktifkan AI Counter (Orang, Mobil, Motor)</span>
+            </label>
+            <label class="check-card">
+              <input type="checkbox" id="showAiPerf" />
+              <span style="font-size:0.86rem;">Tampilkan Kecepatan AI Aktual di Header</span>
             </label>
           </div>
 
@@ -1328,6 +1332,10 @@
 
         setPill("streamPill", "Stream", data.stream.status);
         setPill("aiPill", "AI", data.stream.detectorStatus);
+        const aiPerfPill = document.getElementById("aiPerfPill");
+        if (aiPerfPill) {
+          aiPerfPill.style.display = data.showAiPerf ? "inline-flex" : "none";
+        }
         updateAiPerfPill(data.stream.detectFpsActual, data.stream.inferMs, data.stream.detectorInputSize);
 
         const hudDot = document.getElementById("hudDot");
@@ -1429,6 +1437,7 @@
       document.getElementById("authPass").value = "";
       document.getElementById("streamEnabled").checked = Boolean(cfg.streamEnabled);
       document.getElementById("detectorEnabled").checked = cfg.detectorEnabled !== false;
+      document.getElementById("showAiPerf").checked = Boolean(cfg.showAiPerf);
     }
 
     async function saveSettings(e) {
@@ -1453,7 +1462,8 @@
         authUser: document.getElementById("authUser").value.trim(),
         authPass: document.getElementById("authPass").value,
         streamEnabled: document.getElementById("streamEnabled").checked,
-        detectorEnabled: document.getElementById("detectorEnabled").checked
+        detectorEnabled: document.getElementById("detectorEnabled").checked,
+        showAiPerf: document.getElementById("showAiPerf").checked
       };
       const res = await fetch("/api/config", {
         method: "POST",
