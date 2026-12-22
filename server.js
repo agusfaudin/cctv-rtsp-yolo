@@ -1055,7 +1055,8 @@ server.on("upgrade", (req, clientSocket, head) => {
       ];
       for (const [k, v] of Object.entries(req.headers)) {
         const lower = k.toLowerCase();
-        if (lower === "host" || lower === "cookie") continue;
+        // Strip cookie & mismatched Origin so go2rtc doesn't reject proxied WS with 403
+        if (lower === "host" || lower === "cookie" || lower === "origin") continue;
         lines.push(`${k}: ${Array.isArray(v) ? v.join(", ") : v}`);
       }
       lines.push("", "");
