@@ -24,9 +24,20 @@ const GO2RTC_API_PORT = 1984;
 const GO2RTC_RTSP_PORT = 8554;
 const GO2RTC_STREAM_NAME = "cctv";
 
-function resolveModelPath() {
-  if (fs.existsSync(MODEL_320_PATH)) return MODEL_320_PATH;
+function resolveModelPath(preferred = "auto") {
+  const has320 = fs.existsSync(MODEL_320_PATH);
+  const has640 = fs.existsSync(MODEL_640_PATH);
+  if (preferred === "640" && has640) return MODEL_640_PATH;
+  if (preferred === "320" && has320) return MODEL_320_PATH;
+  if (has320) return MODEL_320_PATH;
   return MODEL_640_PATH;
+}
+
+function getAvailableModels() {
+  return {
+    has320: fs.existsSync(MODEL_320_PATH),
+    has640: fs.existsSync(MODEL_640_PATH)
+  };
 }
 
 function resolveGo2rtcBin() {
@@ -51,6 +62,7 @@ const DEFAULT_CONFIG = {
   detectorEnabled: true,
   faceCaptureEnabled: false,
   showAiPerf: false,
+  modelSize: "auto", // auto | 320 | 640
   streamFps: 12,
   detectFps: 4,
   lineOrientation: "horizontal", // horizontal | vertical
@@ -580,7 +592,7 @@ function startDetector() {
   if (restartDetectorTimer) { clearTimeout(restartDetectorTimer); restartDetectorTimer = null; }
   if (!config.streamEnabled || !config.detectorEnabled || !config.rtspUrl.trim() || detectorProc) return;
 
-  const modelPath = resolveModelPath();
+  const modelPath = resolveModelPath(config.modelSize || "auto");
   if (!fs.existsSync(VENV_PYTHON) || !fs.existsSync(modelPath)) {
     streamState.detectorStatus = "error";
     streamState.detectorError = !fs.existsSync(modelPath)
@@ -938,6 +950,8 @@ const server = http.createServer(async (req, res) => {
         rtspMasked: maskRtspUrl(config.rtspUrl),
         faceCaptureEnabled: Boolean(config.faceCaptureEnabled),
         showAiPerf: Boolean(config.showAiPerf),
+        modelSize: config.modelSize || "auto",
+        availableModels: getAvailableModels(),
         historyBackend: historyStore.backend,
         wibTime: `${getWibDateString()} ${getWibTimeString()} WIB`,
         stream: { ...streamState },
@@ -962,6 +976,7 @@ const server = http.createServer(async (req, res) => {
       delete safeCfg.authPass;
       safeCfg.authUser = config.authUser || "admin";
       safeCfg.authPassConfigured = true;
+      safeCfg.availableModels = getAvailableModels();
       return sendJson(res, 200, safeCfg);
     }
 
@@ -984,6 +999,7 @@ const server = http.createServer(async (req, res) => {
         detectorEnabled: body.detectorEnabled !== false,
         faceCaptureEnabled: Boolean(body.faceCaptureEnabled),
         showAiPerf: Boolean(body.showAiPerf),
+        modelSize: ["auto", "320", "640"].includes(body.modelSize) ? body.modelSize : "auto",
         streamFps: Math.min(25, Math.max(5, Number(body.streamFps) || 20)),
         detectFps: Math.min(20, Math.max(1, Number(body.detectFps) || 8)),
         lineOrientation: body.lineOrientation === "vertical" ? "vertical" : "horizontal",

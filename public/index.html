@@ -799,6 +799,15 @@
               <input type="number" id="streamFps" min="5" max="25" value="15" />
             </div>
             <div class="form-group">
+              <label for="modelSize">Resolusi Model AI</label>
+              <select id="modelSize">
+                <option value="auto">Otomatis (prioritas 320x320 jika ada)</option>
+                <option value="320">320x320 — Cepat (disarankan Orange Pi Zero 3)</option>
+                <option value="640">640x640 — Detail Tinggi (lebih berat di CPU)</option>
+              </select>
+              <span id="modelAvailabilityHint" style="font-size:0.74rem; color:var(--text-dim);"></span>
+            </div>
+            <div class="form-group">
               <label for="detectFps">Target FPS Deteksi AI (1 - 20, aktual mengikuti CPU)</label>
               <input type="number" id="detectFps" min="1" max="20" value="8" />
             </div>
@@ -1422,6 +1431,14 @@
       document.getElementById("onvifPass").value = cfg.onvifPass || "";
       document.getElementById("rtspUrl").value = cfg.rtspUrl || "";
       document.getElementById("streamFps").value = cfg.streamFps || 15;
+      document.getElementById("modelSize").value = cfg.modelSize || "auto";
+      const avail = cfg.availableModels || {};
+      const hintEl = document.getElementById("modelAvailabilityHint");
+      if (hintEl) {
+        const s320 = avail.has320 ? "320x320: tersedia" : "320x320: belum ada (models/yolov8n_320.onnx)";
+        const s640 = avail.has640 ? "640x640: tersedia" : "640x640: belum ada";
+        hintEl.textContent = `${s320} • ${s640}`;
+      }
       document.getElementById("detectFps").value = cfg.detectFps || 4;
       document.getElementById("lineOrientation").value = cfg.lineOrientation || "horizontal";
       const pos = cfg.linePosition ?? 0.5;
@@ -1452,6 +1469,7 @@
         onvifPass: document.getElementById("onvifPass").value,
         rtspUrl: document.getElementById("rtspUrl").value,
         streamFps: Number(document.getElementById("streamFps").value),
+        modelSize: document.getElementById("modelSize").value,
         detectFps: Number(document.getElementById("detectFps").value),
         lineOrientation: document.getElementById("lineOrientation").value,
         linePosition: Number(document.getElementById("linePosition").value),
