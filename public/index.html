@@ -397,6 +397,7 @@
       <div class="status-pills">
         <span id="streamPill" class="pill"><i class="dot"></i><span>Stream: Stopped</span></span>
         <span id="aiPill" class="pill"><i class="dot"></i><span>AI: Stopped</span></span>
+        <span id="aiPerfPill" class="pill" title="Kecepatan & latensi inferensi AI aktual"><span id="aiPerfVal">AI Speed: -</span></span>
         <span class="pill">
           <span>CPU <b id="cpuVal">0%</b></span>
           <span class="mini-bar"><i id="cpuBar"></i></span>
@@ -576,8 +577,8 @@
               <input type="number" id="streamFps" min="5" max="25" value="15" />
             </div>
             <div class="form-group">
-              <label for="detectFps">FPS Deteksi AI (1 - 15, disarankan 3-5)</label>
-              <input type="number" id="detectFps" min="1" max="15" value="4" />
+              <label for="detectFps">Target FPS Deteksi AI (1 - 20, aktual mengikuti CPU)</label>
+              <input type="number" id="detectFps" min="1" max="20" value="8" />
             </div>
             <label class="check-card">
               <input type="checkbox" id="streamEnabled" checked />
@@ -612,8 +613,8 @@
               <input type="text" id="arah2Label" value="Keluar" />
             </div>
             <div class="form-group">
-              <label for="confThreshold">Sensitivitas AI (Confidence 0.2 - 0.9)</label>
-              <input type="number" id="confThreshold" min="0.2" max="0.9" step="0.05" value="0.4" />
+              <label for="confThreshold">Sensitivitas AI (Confidence 0.15 - 0.9, disarankan 0.30 - 0.45 untuk motor cepat/malam)</label>
+              <input type="number" id="confThreshold" min="0.15" max="0.9" step="0.05" value="0.35" />
             </div>
           </div>
         </div>
@@ -768,6 +769,10 @@
       try {
         const msg = JSON.parse(ev.data);
         if (msg.counts) updateCountsUI(msg.counts);
+        if (typeof msg.detectFpsActual === "number" && msg.detectFpsActual > 0) {
+          document.getElementById("aiPerfVal").textContent =
+            `${msg.detectFpsActual.toFixed(1)} FPS • ${Math.round(msg.inferMs || 0)} ms`;
+        }
         if (msg.boxes) {
           latestBoxes = msg.boxes;
           drawOverlay();
@@ -793,6 +798,15 @@
 
         setPill("streamPill", "Stream", data.stream.status);
         setPill("aiPill", "AI", data.stream.detectorStatus);
+        const aiPerfEl = document.getElementById("aiPerfVal");
+        if (data.stream.detectFpsActual > 0) {
+          const sz = data.stream.detectorInputSize ? ` (${data.stream.detectorInputSize})` : "";
+          aiPerfEl.textContent = `${data.stream.detectFpsActual.toFixed(1)} FPS • ${Math.round(data.stream.inferMs || 0)} ms${sz}`;
+        } else {
+          aiPerfEl.textContent = data.stream.detectorInputSize
+            ? `Model ${data.stream.detectorInputSize}`
+            : "AI Speed: -";
+        }
 
         const hudDot = document.getElementById("hudDot");
         hudDot.style.background = data.stream.status === "running" ? "#10b981" : "#94a3b8";

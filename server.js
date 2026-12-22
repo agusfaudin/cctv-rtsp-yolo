@@ -12,7 +12,13 @@ const CONFIG_PATH = path.join(DATA_DIR, "config.json");
 const PUBLIC_DIR = path.join(BASE_DIR, "public");
 const VENV_PYTHON = path.join(BASE_DIR, ".venv", "bin", "python");
 const DETECTOR_SCRIPT = path.join(BASE_DIR, "detector.py");
-const MODEL_PATH = path.join(BASE_DIR, "models", "yolov8n.onnx");
+const MODEL_320_PATH = path.join(BASE_DIR, "models", "yolov8n_320.onnx");
+const MODEL_640_PATH = path.join(BASE_DIR, "models", "yolov8n.onnx");
+
+function resolveModelPath() {
+  if (fs.existsSync(MODEL_320_PATH)) return MODEL_320_PATH;
+  return MODEL_640_PATH;
+}
 
 const DEFAULT_CONFIG = {
   cameraName: "Kamera Utama",
@@ -23,13 +29,13 @@ const DEFAULT_CONFIG = {
   onvifPass: "",
   streamEnabled: true,
   detectorEnabled: true,
-  streamFps: 15,
-  detectFps: 4,
+  streamFps: 20,
+  detectFps: 8,
   lineOrientation: "horizontal", // horizontal | vertical
   linePosition: 0.5,             // 0.1 .. 0.9
   arah1Label: "Masuk",
   arah2Label: "Keluar",
-  confThreshold: 0.4
+  confThreshold: 0.35
 };
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -106,7 +112,11 @@ const streamState = {
   lastError: "",
   detectorError: "",
   startedAt: null,
-  lastFrameAt: null
+  lastFrameAt: null,
+  detectorModel: "",
+  detectorInputSize: "",
+  detectFpsActual: 0,
+  inferMs: 0
 };
 
 let ffmpegProc = null;
@@ -138,7 +148,7 @@ function maybeSendFrameToDetector(jpegBuf) {
   const stdin = detectorProc.stdin;
   if (!stdin || stdin.destroyed || !stdin.writable || stdin.writableNeedDrain) return;
 
-  const detectFps = Math.min(15, Math.max(1, Number(config.detectFps) || 4));
+  const detectFps = Math.min(20, Math.max(1, Number(config.detectFps) || 8));
   const minInterval = 1000 / detectFps;
   const now = Date.now();
   if (now - lastDetectSentAt < minInterval) return;
@@ -225,7 +235,7 @@ function startFfmpeg() {
   streamState.lastError = "";
   streamState.startedAt = new Date().toISOString();
 
-  const fps = Math.min(25, Math.max(5, Number(config.streamFps) || 15));
+  const fps = Math.min(25, Math.max(5, Number(config.streamFps) || 20));
   const args = [
     "-hide_banner",
     "-loglevel", "warning",
@@ -241,10 +251,10 @@ function startFfmpeg() {
     "-threads", "2",
     "-i", config.rtspUrl.trim(),
     "-an",
-    "-vf", `fps=${fps},scale=800:-2:flags=fast_bilinear`,
+    "-vf", `fps=${fps},scale='min(640,iw)':-2:flags=fast_bilinear`,
     "-f", "image2pipe",
     "-vcodec", "mjpeg",
-    "-q:v", "8",
+    "-q:v", "7",
     "-flush_packets", "1",
     "pipe:1"
   ];
@@ -307,9 +317,10 @@ function startDetector() {
   if (restartDetectorTimer) { clearTimeout(restartDetectorTimer); restartDetectorTimer = null; }
   if (!config.streamEnabled || !config.detectorEnabled || !config.rtspUrl.trim() || detectorProc) return;
 
-  if (!fs.existsSync(VENV_PYTHON) || !fs.existsSync(MODEL_PATH)) {
+  const modelPath = resolveModelPath();
+  if (!fs.existsSync(VENV_PYTHON) || !fs.existsSync(modelPath)) {
     streamState.detectorStatus = "error";
-    streamState.detectorError = !fs.existsSync(MODEL_PATH)
+    streamState.detectorError = !fs.existsSync(modelPath)
       ? "Model AI (yolov8n.onnx) belum tersedia"
       : "Python venv belum siap";
     return;
@@ -317,22 +328,27 @@ function startDetector() {
 
   streamState.detectorStatus = "loading";
   streamState.detectorError = "";
+  streamState.detectorModel = path.basename(modelPath);
+  streamState.detectorInputSize = "";
+  streamState.detectFpsActual = 0;
+  streamState.inferMs = 0;
   detectorReady = false;
   detectorBusy = false;
   lastDetectSentAt = 0;
 
-  const detectFps = Math.min(15, Math.max(1, Number(config.detectFps) || 4));
+  const detectFps = Math.min(20, Math.max(1, Number(config.detectFps) || 8));
+  const ortThreads = Math.max(2, Math.min(4, os.cpus().length - 1));
   const proc = spawn(VENV_PYTHON, [DETECTOR_SCRIPT], {
     env: {
       ...process.env,
       INPUT_MODE: "stdin",
       RTSP_URL: config.rtspUrl.trim(),
-      MODEL_PATH,
+      MODEL_PATH: modelPath,
       DETECT_FPS: String(detectFps),
-      ORT_THREADS: "2",
+      ORT_THREADS: String(ortThreads),
       LINE_ORIENTATION: config.lineOrientation || "horizontal",
       LINE_POSITION: String(config.linePosition ?? 0.5),
-      CONF_THRESHOLD: String(config.confThreshold ?? 0.4)
+      CONF_THRESHOLD: String(config.confThreshold ?? 0.35)
     },
     stdio: ["pipe", "pipe", "pipe"]
   });
@@ -353,6 +369,12 @@ function startDetector() {
           detectorReady = true;
           detectorBusy = false;
           streamState.detectorStatus = "running";
+          if (Array.isArray(msg.inputSize) && msg.inputSize.length === 2) {
+            streamState.detectorInputSize = `${msg.inputSize[0]}x${msg.inputSize[1]}`;
+          }
+          if (msg.model) {
+            streamState.detectorModel = msg.model;
+          }
         } else if (msg.type === "error") {
           detectorBusy = false;
           streamState.detectorStatus = "error";
@@ -360,6 +382,8 @@ function startDetector() {
         } else if (msg.type === "detections") {
           detectorBusy = false;
           streamState.detectorStatus = "running";
+          if (typeof msg.detectFps === "number") streamState.detectFpsActual = msg.detectFps;
+          if (typeof msg.inferMs === "number") streamState.inferMs = msg.inferMs;
           latestBoxes = msg.boxes || [];
           let changed = false;
           for (const ev of msg.events || []) {
@@ -371,6 +395,8 @@ function startDetector() {
           broadcastSse({
             type: "frame",
             boxes: latestBoxes,
+            detectFpsActual: streamState.detectFpsActual,
+            inferMs: streamState.inferMs,
             counts: changed ? counts : undefined
           });
         }
@@ -548,13 +574,13 @@ const server = http.createServer(async (req, res) => {
         onvifPass: String(body.onvifPass ?? config.onvifPass ?? "").slice(0, 100),
         streamEnabled: Boolean(body.streamEnabled),
         detectorEnabled: body.detectorEnabled !== false,
-        streamFps: Math.min(25, Math.max(5, Number(body.streamFps) || 15)),
-        detectFps: Math.min(15, Math.max(1, Number(body.detectFps) || 4)),
+        streamFps: Math.min(25, Math.max(5, Number(body.streamFps) || 20)),
+        detectFps: Math.min(20, Math.max(1, Number(body.detectFps) || 8)),
         lineOrientation: body.lineOrientation === "vertical" ? "vertical" : "horizontal",
         linePosition: Math.min(0.9, Math.max(0.1, Number(body.linePosition) || 0.5)),
         arah1Label: String(body.arah1Label || "Masuk").trim().slice(0, 24),
         arah2Label: String(body.arah2Label || "Keluar").trim().slice(0, 24),
-        confThreshold: Math.min(0.9, Math.max(0.2, Number(body.confThreshold) || 0.4))
+        confThreshold: Math.min(0.9, Math.max(0.15, Number(body.confThreshold) || 0.35))
       };
       saveConfig(config);
       await restartAll();
