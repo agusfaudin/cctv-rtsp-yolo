@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import struct
@@ -232,7 +233,82 @@ def read_exact(stream, n):
     return b"".join(chunks)
 
 
-def process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, orientation, line_pos, fps_state):
+def load_face_cascade():
+    try:
+        cascade_path = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
+        if os.path.exists(cascade_path):
+            clf = cv2.CascadeClassifier(cascade_path)
+            if not clf.empty():
+                return clf
+    except Exception:
+        pass
+    return None
+
+
+def capture_person_face_b64(frame, x_n, y_n, w_n, h_n, face_cascade):
+    """
+    Capture face crop (with upper-head fallback) as a tiny JPEG data URI in memory.
+    Only invoked when an 'orang' crosses the counting line (negligible CPU cost).
+    Returns (data_uri_or_None, crop_type).
+    """
+    orig_h, orig_w = frame.shape[:2]
+    px = max(0, int(x_n * orig_w))
+    py = max(0, int(y_n * orig_h))
+    pw = max(1, int(w_n * orig_w))
+    ph = max(1, int(h_n * orig_h))
+    x2 = min(orig_w, px + pw)
+    y2 = min(orig_h, py + ph)
+    if x2 - px < 16 or y2 - py < 16:
+        return None, ""
+
+    # Focus on upper 48% of the person bbox (head & shoulder zone)
+    head_y2 = min(y2, py + max(24, int((y2 - py) * 0.48)))
+    head_crop = frame[py:head_y2, px:x2]
+    if head_crop.size == 0:
+        return None, ""
+
+    chosen = head_crop
+    crop_type = "head"
+
+    if face_cascade is not None:
+        try:
+            gray = cv2.cvtColor(head_crop, cv2.COLOR_BGR2GRAY)
+            faces = face_cascade.detectMultiScale(
+                gray,
+                scaleFactor=1.15,
+                minNeighbors=4,
+                minSize=(18, 18),
+            )
+            if len(faces) > 0:
+                # Pick largest detected face
+                fx, fy, fw, fh = max(faces, key=lambda b: b[2] * b[3])
+                pad_x = int(fw * 0.30)
+                pad_y = int(fh * 0.35)
+                cx1 = max(0, fx - pad_x)
+                cy1 = max(0, fy - pad_y)
+                cx2 = min(head_crop.shape[1], fx + fw + pad_x)
+                cy2 = min(head_crop.shape[0], fy + fh + pad_y)
+                face_roi = head_crop[cy1:cy2, cx1:cx2]
+                if face_roi.size > 0:
+                    chosen = face_roi
+                    crop_type = "face"
+        except Exception:
+            pass
+
+    ch, cw = chosen.shape[:2]
+    max_side = 112
+    scale = min(1.0, max_side / max(ch, cw))
+    if scale < 1.0:
+        chosen = cv2.resize(chosen, (max(1, int(cw * scale)), max(1, int(ch * scale))), interpolation=cv2.INTER_AREA)
+
+    ok, buf = cv2.imencode(".jpg", chosen, [int(cv2.IMWRITE_JPEG_QUALITY), 72])
+    if not ok:
+        return None, ""
+    b64 = base64.b64encode(buf.tobytes()).decode("ascii")
+    return f"data:image/jpeg;base64,{b64}", crop_type
+
+
+def process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, orientation, line_pos, fps_state, face_cascade=None):
     t0 = time.monotonic()
     orig_h, orig_w = frame.shape[:2]
     img, ratio, pad_x, pad_y = letterbox(frame, (in_h, in_w))
@@ -323,20 +399,27 @@ def process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, 
         })
         if prev is not None and oid not in tracker.counted:
             px_n, py_n = prev
+            direction = None
             if orientation == "horizontal":
                 if py_n < line_pos <= cy_n:
-                    tracker.counted.add(oid)
-                    events.append({"label": label, "direction": "arah1"})
+                    direction = "arah1"
                 elif py_n > line_pos >= cy_n:
-                    tracker.counted.add(oid)
-                    events.append({"label": label, "direction": "arah2"})
+                    direction = "arah2"
             else:
                 if px_n < line_pos <= cx_n:
-                    tracker.counted.add(oid)
-                    events.append({"label": label, "direction": "arah1"})
+                    direction = "arah1"
                 elif px_n > line_pos >= cx_n:
-                    tracker.counted.add(oid)
-                    events.append({"label": label, "direction": "arah2"})
+                    direction = "arah2"
+
+            if direction is not None:
+                tracker.counted.add(oid)
+                ev = {"label": label, "direction": direction}
+                if label == "orang":
+                    snap, crop_type = capture_person_face_b64(frame, x_n, y_n, w_n, h_n, face_cascade)
+                    if snap:
+                        ev["snapshot"] = snap
+                        ev["cropType"] = crop_type
+                events.append(ev)
 
     infer_ms = (time.monotonic() - t0) * 1000.0
     prev_ts = fps_state["last_ts"]
@@ -393,6 +476,7 @@ def run():
     session.run(None, {input_name: dummy})
 
     tracker = SmartTracker(max_disappeared_sec=1.0, base_max_dist=0.28, max_dist_cap=0.48)
+    face_cascade = load_face_cascade()
     fps_state = {"last_ts": 0.0, "ema_fps": 0.0}
 
     if input_mode == "stdin":
@@ -412,7 +496,7 @@ def run():
             if frame is None:
                 emit({"type": "detections", "boxes": [], "events": [], "inferMs": 0.0, "detectFps": 0.0})
                 continue
-            process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, orientation, line_pos, fps_state)
+            process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, orientation, line_pos, fps_state, face_cascade)
         return
 
     os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|stimeout;10000000"
@@ -440,7 +524,7 @@ def run():
             time.sleep(0.02)
             continue
         last_infer_at = now
-        process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, orientation, line_pos, fps_state)
+        process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, orientation, line_pos, fps_state, face_cascade)
 
     cap.release()
 

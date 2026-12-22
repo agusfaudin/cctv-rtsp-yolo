@@ -81,21 +81,25 @@ function getWibTimeString(date = new Date()) {
   }).format(date);
 }
 
-// Pure in-memory counter (no storage at all, resets daily at 00:00 WIB)
+// Pure in-memory counter & last 10 person face captures (zero storage, resets daily at 00:00 WIB)
+const MAX_RECENT_PEOPLE = 10;
 const counts = {
   dateWib: getWibDateString(),
   lastResetAt: new Date().toISOString(),
   arah1: { orang: 0, mobil: 0, motor: 0 },
   arah2: { orang: 0, mobil: 0, motor: 0 }
 };
+let recentPeople = [];
+let nextPersonCaptureId = 1;
 
 function resetCounts(reason = "auto_00_wib") {
   counts.dateWib = getWibDateString();
   counts.lastResetAt = new Date().toISOString();
   counts.arah1 = { orang: 0, mobil: 0, motor: 0 };
   counts.arah2 = { orang: 0, mobil: 0, motor: 0 };
-  console.log(`Counter reset (${reason}) at WIB date ${counts.dateWib} ${getWibTimeString()}`);
-  broadcastSse({ type: "counts", counts });
+  recentPeople = [];
+  console.log(`Counter & face captures reset (${reason}) at WIB date ${counts.dateWib} ${getWibTimeString()}`);
+  broadcastSse({ type: "counts", counts, recentPeople });
 }
 
 // Check every 5 seconds for 00:00 WIB rollover
@@ -386,10 +390,25 @@ function startDetector() {
           if (typeof msg.inferMs === "number") streamState.inferMs = msg.inferMs;
           latestBoxes = msg.boxes || [];
           let changed = false;
+          let peopleChanged = false;
           for (const ev of msg.events || []) {
             if (counts[ev.direction] && counts[ev.direction][ev.label] !== undefined) {
               counts[ev.direction][ev.label] += 1;
               changed = true;
+            }
+            if (ev.label === "orang" && ev.snapshot) {
+              recentPeople.unshift({
+                id: nextPersonCaptureId++,
+                direction: ev.direction,
+                directionLabel: ev.direction === "arah1" ? (config.arah1Label || "Masuk") : (config.arah2Label || "Keluar"),
+                timeWib: getWibTimeString(),
+                cropType: ev.cropType || "head",
+                snapshot: ev.snapshot
+              });
+              if (recentPeople.length > MAX_RECENT_PEOPLE) {
+                recentPeople.length = MAX_RECENT_PEOPLE;
+              }
+              peopleChanged = true;
             }
           }
           broadcastSse({
@@ -397,7 +416,8 @@ function startDetector() {
             boxes: latestBoxes,
             detectFpsActual: streamState.detectFpsActual,
             inferMs: streamState.inferMs,
-            counts: changed ? counts : undefined
+            counts: changed ? counts : undefined,
+            recentPeople: peopleChanged ? recentPeople : undefined
           });
         }
       } catch (_) {}
@@ -529,7 +549,7 @@ const server = http.createServer(async (req, res) => {
         "Cache-Control": "no-cache",
         "Connection": "keep-alive"
       });
-      res.write(`data: ${JSON.stringify({ type: "init", counts, boxes: latestBoxes })}\n\n`);
+      res.write(`data: ${JSON.stringify({ type: "init", counts, boxes: latestBoxes, recentPeople })}\n\n`);
       sseClients.add(res);
       req.on("close", () => sseClients.delete(res));
       return;

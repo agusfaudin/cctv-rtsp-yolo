@@ -361,6 +361,118 @@
     }
     .feed-item b { color: var(--text); }
 
+    /* Recent 10 Person Face Captures (in-memory only) */
+    .faces-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px;
+      margin-top: 16px;
+    }
+    .faces-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .faces-head h3 {
+      font-size: 0.9rem;
+      font-weight: 600;
+    }
+    .faces-sub {
+      font-size: 0.74rem;
+      color: var(--text-dim);
+    }
+    .faces-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+      gap: 10px;
+    }
+    .face-item {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      cursor: pointer;
+      transition: transform 0.15s, border-color 0.15s;
+    }
+    .face-item:hover {
+      transform: translateY(-2px);
+      border-color: var(--accent);
+    }
+    .face-thumb {
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      object-fit: cover;
+      display: block;
+      background: #030712;
+    }
+    .face-meta {
+      padding: 5px 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .face-dir {
+      font-size: 0.68rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.02em;
+    }
+    .face-dir.arah1 { color: #38bdf8; }
+    .face-dir.arah2 { color: #c4b5fd; }
+    .face-time {
+      font-size: 0.68rem;
+      color: var(--text-dim);
+      font-variant-numeric: tabular-nums;
+    }
+    .faces-empty {
+      font-size: 0.8rem;
+      color: var(--text-dim);
+      padding: 12px;
+      text-align: center;
+      background: rgba(15, 23, 42, 0.5);
+      border: 1px dashed var(--border);
+      border-radius: 9px;
+    }
+
+    /* Simple modal preview */
+    .face-modal {
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.82);
+      backdrop-filter: blur(6px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 50;
+      padding: 20px;
+    }
+    .face-modal.open { display: flex; }
+    .face-modal-inner {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      padding: 14px;
+      max-width: 300px;
+      width: 100%;
+      text-align: center;
+    }
+    .face-modal-inner img {
+      width: 100%;
+      border-radius: 10px;
+      display: block;
+      margin-bottom: 10px;
+      background: #030712;
+    }
+    .face-modal-info {
+      font-size: 0.84rem;
+      color: var(--text);
+      margin-bottom: 10px;
+    }
+
     /* Settings */
     .settings-grid {
       display: grid;
@@ -482,6 +594,16 @@
             <span style="font-size:0.76rem; color:var(--text-dim);" id="ramDetail">RAM: -</span>
           </div>
           <div id="streamErrorBox" class="alert alert-error" style="display:none;"></div>
+
+          <div class="faces-card">
+            <div class="faces-head">
+              <h3>Tangkapan Orang Terakhir (Maks. 10)</h3>
+              <span class="faces-sub">In-memory saja • Tanpa simpan file • Auto-reset 00:00 WIB</span>
+            </div>
+            <div id="facesContainer" class="faces-empty">
+              Belum ada orang melintas hari ini.
+            </div>
+          </div>
         </div>
 
         <aside class="sidebar">
@@ -655,6 +777,14 @@
     </section>
   </div>
 
+  <div id="faceModal" class="face-modal" onclick="closeFaceModal()">
+    <div class="face-modal-inner" onclick="event.stopPropagation()">
+      <img id="faceModalImg" src="" alt="Tangkapan Orang" />
+      <div class="face-modal-info" id="faceModalInfo"></div>
+      <button class="btn btn-ghost" onclick="closeFaceModal()">Tutup</button>
+    </div>
+  </div>
+
   <script>
     let lineCfg = { orientation: "horizontal", position: 0.5, arah1Label: "Masuk", arah2Label: "Keluar" };
     let latestBoxes = [];
@@ -810,11 +940,49 @@
       }
     }
 
+    function renderRecentPeople(list) {
+      const container = document.getElementById("facesContainer");
+      if (!Array.isArray(list) || list.length === 0) {
+        container.className = "faces-empty";
+        container.innerHTML = "Belum ada orang melintas hari ini.";
+        return;
+      }
+      container.className = "faces-grid";
+      container.innerHTML = list.map((item, idx) => {
+        const dirClass = item.direction === "arah1" ? "arah1" : "arah2";
+        const dirLabel = item.directionLabel || (item.direction === "arah1" ? (lineCfg.arah1Label || "Masuk") : (lineCfg.arah2Label || "Keluar"));
+        const title = item.cropType === "face" ? "Wajah terdeteksi" : "Area kepala";
+        return `<div class="face-item" title="${title}" onclick="openFaceModal(${idx})">
+          <img class="face-thumb" src="${item.snapshot}" alt="${dirLabel}" />
+          <div class="face-meta">
+            <span class="face-dir ${dirClass}">${dirLabel}</span>
+            <span class="face-time">${item.timeWib || "-"}</span>
+          </div>
+        </div>`;
+      }).join("");
+      window._recentPeople = list;
+    }
+
+    function openFaceModal(idx) {
+      const item = (window._recentPeople || [])[idx];
+      if (!item) return;
+      document.getElementById("faceModalImg").src = item.snapshot;
+      const typeLabel = item.cropType === "face" ? "Wajah" : "Area Kepala";
+      document.getElementById("faceModalInfo").textContent =
+        `${item.directionLabel || "-"} • ${item.timeWib || "-"} WIB (${typeLabel})`;
+      document.getElementById("faceModal").classList.add("open");
+    }
+
+    function closeFaceModal() {
+      document.getElementById("faceModal").classList.remove("open");
+    }
+
     const evtSource = new EventSource("/api/events");
     evtSource.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
         if (msg.counts) updateCountsUI(msg.counts);
+        if (Array.isArray(msg.recentPeople)) renderRecentPeople(msg.recentPeople);
         if (typeof msg.detectFpsActual === "number" && msg.detectFpsActual > 0) {
           updateAiPerfPill(msg.detectFpsActual, msg.inferMs, "");
         }
