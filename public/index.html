@@ -770,6 +770,11 @@
               <label for="confThreshold">Sensitivitas AI (Confidence 0.15 - 0.9, disarankan 0.30 - 0.45 untuk motor cepat/malam)</label>
               <input type="number" id="confThreshold" min="0.15" max="0.9" step="0.05" value="0.35" />
             </div>
+            <div class="form-group">
+              <label for="ignoreBottomRatio">Abaikan Area Bawah (mobil terparkir): <b id="ignoreBottomVal">18%</b></label>
+              <input type="range" id="ignoreBottomRatio" min="0" max="0.5" step="0.02" value="0.18"
+                oninput="document.getElementById('ignoreBottomVal').textContent = Math.round(this.value * 100) + '%'" />
+            </div>
             <hr style="border:none; border-top:1px solid var(--border); margin:16px 0 14px;" />
             <h3 style="margin-bottom:10px;">Akun Login Dashboard</h3>
             <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px;">
@@ -804,7 +809,7 @@
   </div>
 
   <script>
-    let lineCfg = { orientation: "horizontal", position: 0.5, arah1Label: "Masuk", arah2Label: "Keluar" };
+    let lineCfg = { orientation: "horizontal", position: 0.5, arah1Label: "Masuk", arah2Label: "Keluar", ignoreBottomRatio: 0.18 };
     let latestBoxes = [];
     let prevCounts = null;
     const feedItems = [];
@@ -894,6 +899,26 @@
       const h = canvas.height;
       ctx.clearRect(0, 0, w, h);
 
+      // Bottom exclusion zone (e.g. parked car)
+      const ignoreRatio = Math.max(0, Math.min(0.5, Number(lineCfg.ignoreBottomRatio ?? 0)));
+      if (ignoreRatio > 0) {
+        const zoneY = h * (1 - ignoreRatio);
+        ctx.save();
+        ctx.fillStyle = "rgba(239, 68, 68, 0.10)";
+        ctx.fillRect(0, zoneY, w, h - zoneY);
+        ctx.strokeStyle = "rgba(239, 68, 68, 0.55)";
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([5, 5]);
+        ctx.beginPath();
+        ctx.moveTo(0, zoneY);
+        ctx.lineTo(w, zoneY);
+        ctx.stroke();
+        ctx.fillStyle = "rgba(252, 165, 165, 0.85)";
+        ctx.font = "600 10px sans-serif";
+        ctx.fillText("AREA ABAIKAN (PARKIR)", 10, Math.max(12, zoneY - 5));
+        ctx.restore();
+      }
+
       // Counting line + direction labels
       ctx.save();
       ctx.strokeStyle = "#f59e0b";
@@ -905,16 +930,16 @@
         ctx.moveTo(x, 0);
         ctx.lineTo(x, h);
         ctx.stroke();
-        ctx.fillStyle = "rgba(245, 158, 11, 0.9)";
+        ctx.fillStyle = "rgba(245, 158, 11, 0.95)";
         ctx.font = "bold 12px sans-serif";
-        ctx.fillText(`◀ ${lineCfg.arah2Label || "Keluar"}`, Math.max(8, x - 70), 22);
-        ctx.fillText(`${lineCfg.arah1Label || "Masuk"} ▶`, Math.min(w - 75, x + 8), 22);
+        ctx.fillText(`◀ ${lineCfg.arah2Label || "Keluar"}`, Math.max(8, x - 72), 28);
+        ctx.fillText(`${lineCfg.arah1Label || "Masuk"} ▶`, Math.min(w - 75, x + 8), 28);
       } else {
         const y = h * (lineCfg.position || 0.5);
         ctx.moveTo(0, y);
         ctx.lineTo(w, y);
         ctx.stroke();
-        ctx.fillStyle = "rgba(245, 158, 11, 0.9)";
+        ctx.fillStyle = "rgba(245, 158, 11, 0.95)";
         ctx.font = "bold 12px sans-serif";
         ctx.fillText(`▲ ${lineCfg.arah2Label || "Keluar"}`, 12, Math.max(16, y - 8));
         ctx.fillText(`▼ ${lineCfg.arah1Label || "Masuk"}`, 12, Math.min(h - 8, y + 16));
@@ -1119,6 +1144,9 @@
       document.getElementById("arah1Label").value = cfg.arah1Label || "Masuk";
       document.getElementById("arah2Label").value = cfg.arah2Label || "Keluar";
       document.getElementById("confThreshold").value = cfg.confThreshold ?? 0.35;
+      const ignoreB = cfg.ignoreBottomRatio ?? 0.18;
+      document.getElementById("ignoreBottomRatio").value = ignoreB;
+      document.getElementById("ignoreBottomVal").textContent = `${Math.round(ignoreB * 100)}%`;
       document.getElementById("authUser").value = cfg.authUser || "admin";
       document.getElementById("authPass").value = "";
       document.getElementById("streamEnabled").checked = Boolean(cfg.streamEnabled);
@@ -1143,6 +1171,7 @@
         arah1Label: document.getElementById("arah1Label").value,
         arah2Label: document.getElementById("arah2Label").value,
         confThreshold: Number(document.getElementById("confThreshold").value),
+        ignoreBottomRatio: Number(document.getElementById("ignoreBottomRatio").value),
         authUser: document.getElementById("authUser").value.trim(),
         authPass: document.getElementById("authPass").value,
         streamEnabled: document.getElementById("streamEnabled").checked,

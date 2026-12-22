@@ -319,7 +319,7 @@ def capture_person_face_b64(frame, x_n, y_n, w_n, h_n, face_cascade):
     return f"data:image/jpeg;base64,{b64}", crop_type
 
 
-def process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, orientation, line_pos, fps_state, face_cascade=None):
+def process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, orientation, line_pos, fps_state, face_cascade=None, ignore_bottom_ratio=0.0):
     t0 = time.monotonic()
     orig_h, orig_w = frame.shape[:2]
     img, ratio, pad_x, pad_y = letterbox(frame, (in_h, in_w))
@@ -391,6 +391,9 @@ def process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, 
                 h_n = max(0.0, min(1.0 - y_n, h * inv_h))
                 cx_n = x_n + w_n * 0.5
                 cy_n = y_n + h_n * 0.5
+                # Ignore objects whose center sits in the bottom exclusion zone (e.g. parked car)
+                if ignore_bottom_ratio > 0.0 and cy_n >= (1.0 - ignore_bottom_ratio):
+                    continue
                 detections.append((cx_n, cy_n, label, (x_n, y_n, w_n, h_n, round(scores[idx], 2))))
 
     now = time.monotonic()
@@ -450,6 +453,25 @@ def process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, 
     })
 
 
+def has_significant_motion(frame, prev_small_gray, ignore_bottom_ratio=0.18, threshold=18, min_changed_ratio=0.004):
+    """
+    Ultra-fast (~1-2 ms on Orange Pi Zero 3) motion gate on a 160x90 grayscale frame.
+    Prevents burning 95% CPU / thermal throttling when the road is completely empty.
+    """
+    small = cv2.resize(frame, (160, 90), interpolation=cv2.INTER_NEAREST)
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    if prev_small_gray is None:
+        return True, gray
+
+    h = gray.shape[0]
+    active_h = max(16, int(h * (1.0 - max(0.0, min(0.5, ignore_bottom_ratio)))))
+    diff = cv2.absdiff(gray[:active_h, :], prev_small_gray[:active_h, :])
+    changed = int(np.count_nonzero(diff > threshold))
+    total = diff.size
+    ratio = (changed / total) if total > 0 else 1.0
+    return (ratio >= min_changed_ratio), gray
+
+
 def run():
     input_mode = os.environ.get("INPUT_MODE", "rtsp").strip().lower()
     rtsp_url = os.environ.get("RTSP_URL", "").strip()
@@ -458,8 +480,10 @@ def run():
     orientation = os.environ.get("LINE_ORIENTATION", "horizontal")
     line_pos = max(0.05, min(0.95, float(os.environ.get("LINE_POSITION", "0.5"))))
     conf_thresh = max(0.15, min(0.95, float(os.environ.get("CONF_THRESHOLD", "0.35"))))
-    detect_fps = max(1.0, min(20.0, float(os.environ.get("DETECT_FPS", "8"))))
-    ort_threads = max(1, min(8, int(os.environ.get("ORT_THREADS", "2"))))
+    ignore_bottom_ratio = max(0.0, min(0.5, float(os.environ.get("IGNORE_BOTTOM_RATIO", "0.18"))))
+    detect_fps = max(1.0, min(20.0, float(os.environ.get("DETECT_FPS", "4"))))
+    ort_threads = max(1, min(8, int(os.environ.get("ORT_THREADS", "3"))))
+    motion_gate = os.environ.get("MOTION_GATE", "1").strip() != "0"
 
     if input_mode != "stdin" and not rtsp_url:
         emit({"type": "error", "message": "RTSP_URL kosong"})
@@ -474,6 +498,11 @@ def run():
     sess_opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     sess_opts.intra_op_num_threads = ort_threads
     sess_opts.inter_op_num_threads = 1
+    # Avoid busy-wait spinning that starves FFmpeg/Node on 4-core Orange Pi Zero 3
+    try:
+        sess_opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    except Exception:
+        pass
 
     session = ort.InferenceSession(model_path, sess_options=sess_opts, providers=["CPUExecutionProvider"])
     input_meta = session.get_inputs()[0]
@@ -482,13 +511,16 @@ def run():
     in_h = int(shape[2]) if isinstance(shape[2], int) else 320
     in_w = int(shape[3]) if isinstance(shape[3], int) else 320
 
-    # Warmup inference so the first real motor isn't delayed by JIT/allocator init
+    # Warmup inference so the first real motor isn't delayed by allocator init
     dummy = np.zeros((1, 3, in_h, in_w), dtype=np.float32)
     session.run(None, {input_name: dummy})
 
     tracker = SmartTracker(max_missed_frames=4, max_disappeared_sec=4.0, base_max_dist=0.35, max_dist_cap=0.68)
     face_cascade = load_face_cascade()
     fps_state = {"last_ts": 0.0, "ema_fps": 0.0}
+    prev_small_gray = None
+    last_full_infer = 0.0
+    heartbeat_sec = 2.5
 
     if input_mode == "stdin":
         emit({"type": "ready", "inputSize": [in_w, in_h], "mode": "stdin", "model": os.path.basename(model_path)})
@@ -507,7 +539,28 @@ def run():
             if frame is None:
                 emit({"type": "detections", "boxes": [], "events": [], "inferMs": 0.0, "detectFps": 0.0})
                 continue
-            process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, orientation, line_pos, fps_state, face_cascade)
+
+            now = time.monotonic()
+            should_infer = True
+            if motion_gate and not tracker.tracks and (now - last_full_infer) < heartbeat_sec:
+                moved, prev_small_gray = has_significant_motion(frame, prev_small_gray, ignore_bottom_ratio)
+                should_infer = moved
+            else:
+                _, prev_small_gray = has_significant_motion(frame, prev_small_gray, ignore_bottom_ratio)
+
+            if not should_infer:
+                emit({
+                    "type": "detections",
+                    "boxes": [],
+                    "events": [],
+                    "inferMs": 0.0,
+                    "detectFps": round(fps_state["ema_fps"], 1),
+                    "skipped": True,
+                })
+                continue
+
+            last_full_infer = now
+            process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, orientation, line_pos, fps_state, face_cascade, ignore_bottom_ratio)
         return
 
     os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|stimeout;10000000"
@@ -535,7 +588,7 @@ def run():
             time.sleep(0.02)
             continue
         last_infer_at = now
-        process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, orientation, line_pos, fps_state, face_cascade)
+        process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, orientation, line_pos, fps_state, face_cascade, ignore_bottom_ratio)
 
     cap.release()
 

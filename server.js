@@ -32,13 +32,14 @@ const DEFAULT_CONFIG = {
   authPass: "admin123",
   streamEnabled: true,
   detectorEnabled: true,
-  streamFps: 20,
-  detectFps: 8,
+  streamFps: 12,
+  detectFps: 4,
   lineOrientation: "horizontal", // horizontal | vertical
   linePosition: 0.5,             // 0.1 .. 0.9
   arah1Label: "Masuk",
   arah2Label: "Keluar",
-  confThreshold: 0.35
+  confThreshold: 0.35,
+  ignoreBottomRatio: 0.18
 };
 
 // Session auth (in-memory, auto-logout after 6 hours of inactivity)
@@ -315,7 +316,7 @@ function startFfmpeg() {
   streamState.lastError = "";
   streamState.startedAt = new Date().toISOString();
 
-  const fps = Math.min(25, Math.max(5, Number(config.streamFps) || 20));
+  const fps = Math.min(25, Math.max(5, Number(config.streamFps) || 12));
   const args = [
     "-hide_banner",
     "-loglevel", "warning",
@@ -328,13 +329,13 @@ function startFfmpeg() {
     "-flags", "low_delay",
     "-max_delay", "0",
     "-reorder_queue_size", "0",
-    "-threads", "2",
+    "-threads", "1",
     "-i", config.rtspUrl.trim(),
     "-an",
     "-vf", `fps=${fps},scale='min(640,iw)':-2:flags=fast_bilinear`,
     "-f", "image2pipe",
     "-vcodec", "mjpeg",
-    "-q:v", "7",
+    "-q:v", "9",
     "-flush_packets", "1",
     "pipe:1"
   ];
@@ -426,9 +427,11 @@ function startDetector() {
       MODEL_PATH: modelPath,
       DETECT_FPS: String(detectFps),
       ORT_THREADS: String(ortThreads),
+      MOTION_GATE: "1",
       LINE_ORIENTATION: config.lineOrientation || "horizontal",
       LINE_POSITION: String(config.linePosition ?? 0.5),
-      CONF_THRESHOLD: String(config.confThreshold ?? 0.35)
+      CONF_THRESHOLD: String(config.confThreshold ?? 0.35),
+      IGNORE_BOTTOM_RATIO: String(config.ignoreBottomRatio ?? 0.18)
     },
     stdio: ["pipe", "pipe", "pipe"]
   });
@@ -462,8 +465,10 @@ function startDetector() {
         } else if (msg.type === "detections") {
           detectorBusy = false;
           streamState.detectorStatus = "running";
-          if (typeof msg.detectFps === "number") streamState.detectFpsActual = msg.detectFps;
-          if (typeof msg.inferMs === "number") streamState.inferMs = msg.inferMs;
+          if (!msg.skipped) {
+            if (typeof msg.detectFps === "number") streamState.detectFpsActual = msg.detectFps;
+            if (typeof msg.inferMs === "number") streamState.inferMs = msg.inferMs;
+          }
           latestBoxes = msg.boxes || [];
           let changed = false;
           let peopleChanged = false;
@@ -729,7 +734,8 @@ const server = http.createServer(async (req, res) => {
           orientation: config.lineOrientation,
           position: config.linePosition,
           arah1Label: config.arah1Label,
-          arah2Label: config.arah2Label
+          arah2Label: config.arah2Label,
+          ignoreBottomRatio: config.ignoreBottomRatio ?? 0.18
         },
         system: {
           cpuPercent: currentCpuPercent,
@@ -770,7 +776,8 @@ const server = http.createServer(async (req, res) => {
         linePosition: Math.min(0.9, Math.max(0.1, Number(body.linePosition) || 0.5)),
         arah1Label: String(body.arah1Label || "Masuk").trim().slice(0, 24),
         arah2Label: String(body.arah2Label || "Keluar").trim().slice(0, 24),
-        confThreshold: Math.min(0.9, Math.max(0.15, Number(body.confThreshold) || 0.35))
+        confThreshold: Math.min(0.9, Math.max(0.15, Number(body.confThreshold) || 0.35)),
+        ignoreBottomRatio: Math.min(0.5, Math.max(0.0, Number(body.ignoreBottomRatio ?? config.ignoreBottomRatio ?? 0.18) || 0))
       };
       saveConfig(config);
       await restartAll();
