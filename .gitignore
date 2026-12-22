@@ -4,5 +4,7 @@ __pycache__/
 node_modules/
 data/config.json
 data/go2rtc.yaml
+data/history.db*
+data/history.json*
 bin/
 *.log

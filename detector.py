@@ -428,7 +428,7 @@ def process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, 
             if direction is not None:
                 tracker.counted.add(oid)
                 ev = {"label": label, "direction": direction}
-                if label == "orang":
+                if label == "orang" and face_cascade is not None:
                     snap, crop_type = capture_person_face_b64(frame, x_n, y_n, w_n, h_n, face_cascade)
                     if snap:
                         ev["snapshot"] = snap
@@ -516,7 +516,8 @@ def run():
     session.run(None, {input_name: dummy})
 
     tracker = SmartTracker(max_missed_frames=4, max_disappeared_sec=4.0, base_max_dist=0.35, max_dist_cap=0.68)
-    face_cascade = load_face_cascade()
+    face_capture_enabled = os.environ.get("FACE_CAPTURE_ENABLED", "0").strip() == "1"
+    face_cascade = load_face_cascade() if face_capture_enabled else None
     fps_state = {"last_ts": 0.0, "ema_fps": 0.0}
     prev_small_gray = None
     last_full_infer = 0.0

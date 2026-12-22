@@ -6,6 +6,7 @@ const os = require("os");
 const crypto = require("crypto");
 const { spawn, execFile, execFileSync } = require("child_process");
 const { probeOnvif, discoverOnvif } = require("./onvif");
+const { createHistoryStore } = require("./db");
 
 const PORT = Number(process.env.PORT) || 3456;
 const BASE_DIR = __dirname;
@@ -48,6 +49,7 @@ const DEFAULT_CONFIG = {
   authPass: "admin123",
   streamEnabled: true,
   detectorEnabled: true,
+  faceCaptureEnabled: false,
   streamFps: 12,
   detectFps: 4,
   lineOrientation: "horizontal", // horizontal | vertical
@@ -174,24 +176,45 @@ function getWibTimeString(date = new Date()) {
   }).format(date);
 }
 
-// Pure in-memory counter & last 10 person face captures (zero storage, resets daily at 00:00 WIB)
+// Lightweight daily history DB (SQLite on Node 22+ or JSON fallback on Node 18/20)
+const historyStore = createHistoryStore(DATA_DIR);
+console.log(`History store initialized (${historyStore.backend}: ${historyStore.filePath})`);
+
 const MAX_RECENT_PEOPLE = 10;
+const todayInit = getWibDateString();
+const savedToday = historyStore.getDay(todayInit);
 const counts = {
-  dateWib: getWibDateString(),
+  dateWib: todayInit,
   lastResetAt: new Date().toISOString(),
-  arah1: { orang: 0, mobil: 0, motor: 0 },
-  arah2: { orang: 0, mobil: 0, motor: 0 }
+  arah1: {
+    orang: Number(savedToday?.orang_arah1) || 0,
+    mobil: Number(savedToday?.mobil_arah1) || 0,
+    motor: Number(savedToday?.motor_arah1) || 0
+  },
+  arah2: {
+    orang: Number(savedToday?.orang_arah2) || 0,
+    mobil: Number(savedToday?.mobil_arah2) || 0,
+    motor: Number(savedToday?.motor_arah2) || 0
+  }
 };
 let recentPeople = [];
 let nextPersonCaptureId = 1;
 
+// Ensure today's row exists in DB
+historyStore.upsertDay(counts.dateWib, counts);
+
 function resetCounts(reason = "auto_00_wib") {
+  // Persist final snapshot before rollover reset
+  if (reason === "auto_00_wib") {
+    try { historyStore.upsertDay(counts.dateWib, counts); } catch (_) {}
+  }
   counts.dateWib = getWibDateString();
   counts.lastResetAt = new Date().toISOString();
   counts.arah1 = { orang: 0, mobil: 0, motor: 0 };
   counts.arah2 = { orang: 0, mobil: 0, motor: 0 };
   recentPeople = [];
-  console.log(`Counter & face captures reset (${reason}) at WIB date ${counts.dateWib} ${getWibTimeString()}`);
+  try { historyStore.upsertDay(counts.dateWib, counts); } catch (_) {}
+  console.log(`Counter reset (${reason}) at WIB date ${counts.dateWib} ${getWibTimeString()}`);
   broadcastSse({ type: "counts", counts, recentPeople });
 }
 
@@ -587,6 +610,7 @@ function startDetector() {
       DETECT_FPS: String(detectFps),
       ORT_THREADS: String(ortThreads),
       MOTION_GATE: "1",
+      FACE_CAPTURE_ENABLED: config.faceCaptureEnabled ? "1" : "0",
       LINE_ORIENTATION: config.lineOrientation || "horizontal",
       LINE_POSITION: String(config.linePosition ?? 0.5),
       CONF_THRESHOLD: String(config.confThreshold ?? 0.35),
@@ -636,7 +660,7 @@ function startDetector() {
               counts[ev.direction][ev.label] += 1;
               changed = true;
             }
-            if (ev.label === "orang" && ev.snapshot) {
+            if (config.faceCaptureEnabled && ev.label === "orang" && ev.snapshot) {
               recentPeople.unshift({
                 id: nextPersonCaptureId++,
                 direction: ev.direction,
@@ -650,6 +674,9 @@ function startDetector() {
               }
               peopleChanged = true;
             }
+          }
+          if (changed) {
+            try { historyStore.upsertDay(counts.dateWib, counts); } catch (_) {}
           }
           broadcastSse({
             type: "frame",
@@ -833,6 +860,7 @@ const server = http.createServer(async (req, res) => {
       pathname === "/stream/mjpeg" ||
       pathname === "/api/events" ||
       pathname === "/api/status" ||
+      pathname === "/api/history" ||
       pathname === "/api/auth/me";
     const session = getValidSession(req, !isPassiveRoute);
     if (!session) {
@@ -882,6 +910,24 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === "GET" && pathname === "/api/history") {
+      const days = Math.min(365, Math.max(1, Number(reqUrl.searchParams.get("days")) || 30));
+      return sendJson(res, 200, {
+        ok: true,
+        backend: historyStore.backend,
+        file: path.basename(historyStore.filePath),
+        arah1Label: config.arah1Label || "Masuk",
+        arah2Label: config.arah2Label || "Keluar",
+        rows: historyStore.getHistory(days)
+      });
+    }
+
+    if (req.method === "DELETE" && pathname === "/api/history") {
+      historyStore.clearHistory();
+      historyStore.upsertDay(counts.dateWib, counts);
+      return sendJson(res, 200, { ok: true });
+    }
+
     if (req.method === "GET" && pathname === "/api/status") {
       const totalMem = os.totalmem();
       const freeMem = os.freemem();
@@ -889,6 +935,8 @@ const server = http.createServer(async (req, res) => {
         cameraName: config.cameraName,
         rtspConfigured: Boolean(config.rtspUrl && config.rtspUrl.trim()),
         rtspMasked: maskRtspUrl(config.rtspUrl),
+        faceCaptureEnabled: Boolean(config.faceCaptureEnabled),
+        historyBackend: historyStore.backend,
         wibTime: `${getWibDateString()} ${getWibTimeString()} WIB`,
         stream: { ...streamState },
         counts,

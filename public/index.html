@@ -521,6 +521,36 @@
     .alert-error { background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.35); color: #fca5a5; }
     .alert-success { background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); color: #6ee7b7; }
     .alert-info { background: rgba(59, 130, 246, 0.12); border: 1px solid rgba(59, 130, 246, 0.35); color: #93c5fd; }
+
+    /* Daily History Table */
+    .history-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-top: 12px;
+    }
+    .history-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.85rem;
+      font-variant-numeric: tabular-nums;
+    }
+    .history-table th, .history-table td {
+      padding: 10px 12px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    .history-table th {
+      font-size: 0.76rem;
+      color: var(--text-dim);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      background: rgba(15, 23, 42, 0.8);
+    }
+    .history-table tr:last-child td { border-bottom: none; }
+    .history-table tbody tr:hover { background: rgba(30, 41, 59, 0.45); }
+    .hist-sub { color: var(--text-dim); font-size: 0.76rem; }
   </style>
 </head>
 <body>
@@ -557,6 +587,7 @@
     <div class="nav-row">
       <div class="segmented">
         <button class="tab-btn active" data-tab="live">Live Monitoring</button>
+        <button class="tab-btn" data-tab="history">Riwayat Harian</button>
         <button class="tab-btn" data-tab="settings">Pengaturan</button>
       </div>
       <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -605,7 +636,7 @@
           </div>
           <div id="streamErrorBox" class="alert alert-error" style="display:none;"></div>
 
-          <div class="faces-card">
+          <div class="faces-card" id="facesCard" style="display:none;">
             <div class="faces-head">
               <h3>Tangkapan Orang Terakhir (Maks. 10)</h3>
               <span class="faces-sub">In-memory saja • Tanpa simpan file • Auto-reset 00:00 WIB</span>
@@ -686,6 +717,38 @@
             </ul>
           </div>
         </aside>
+      </div>
+    </section>
+
+    <!-- DAILY HISTORY -->
+    <section id="tab-history" class="panel">
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+          <div>
+            <h3 style="margin-bottom:2px;">Riwayat Trafik Harian</h3>
+            <p id="historyMeta" style="font-size:0.78rem; color:var(--text-dim);">Memuat database...</p>
+          </div>
+          <div class="btn-group">
+            <button type="button" class="btn btn-ghost" onclick="loadHistory()">Refresh</button>
+          </div>
+        </div>
+
+        <div class="history-wrap">
+          <table class="history-table">
+            <thead>
+              <tr>
+                <th>Tanggal (WIB)</th>
+                <th>Orang <span class="hist-sub">(Masuk / Keluar)</span></th>
+                <th>Mobil <span class="hist-sub">(Masuk / Keluar)</span></th>
+                <th>Motor <span class="hist-sub">(Masuk / Keluar)</span></th>
+                <th>Total</th>
+              </tr>
+            </thead>
+            <tbody id="historyBody">
+              <tr><td colspan="5" style="text-align:center; color:var(--text-dim); padding:18px;">Memuat data...</td></tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </section>
 
@@ -831,6 +894,41 @@
       document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
       document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${name}`));
       if (name === "settings") loadConfig();
+      if (name === "history") loadHistory();
+    }
+
+    async function loadHistory() {
+      const tbody = document.getElementById("historyBody");
+      const meta = document.getElementById("historyMeta");
+      try {
+        const res = await fetch("/api/history?days=30");
+        if (res.status === 401) {
+          window.location.replace("/login?reason=expired");
+          return;
+        }
+        const data = await res.json();
+        const backendLabel = data.backend === "sqlite" ? "SQLite" : "JSON";
+        meta.textContent = `Database: ${backendLabel} (data/${data.file}) • Menampilkan maks. 30 hari terakhir`;
+        const rows = data.rows || [];
+        if (rows.length === 0) {
+          tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; color:var(--text-dim); padding:18px;">Belum ada data riwayat.</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = rows.map((r) => {
+          const oTot = (r.orang_arah1 || 0) + (r.orang_arah2 || 0);
+          const cTot = (r.mobil_arah1 || 0) + (r.mobil_arah2 || 0);
+          const mTot = (r.motor_arah1 || 0) + (r.motor_arah2 || 0);
+          return `<tr>
+            <td><strong>${r.date_wib}</strong></td>
+            <td><strong>${oTot}</strong> <span class="hist-sub">(${r.orang_arah1 || 0} / ${r.orang_arah2 || 0})</span></td>
+            <td><strong>${cTot}</strong> <span class="hist-sub">(${r.mobil_arah1 || 0} / ${r.mobil_arah2 || 0})</span></td>
+            <td><strong>${mTot}</strong> <span class="hist-sub">(${r.motor_arah1 || 0} / ${r.motor_arah2 || 0})</span></td>
+            <td><strong>${r.total || 0}</strong></td>
+          </tr>`;
+        }).join("");
+      } catch (_) {
+        meta.textContent = "Gagal memuat riwayat.";
+      }
     }
 
     document.querySelectorAll(".tab-btn").forEach((btn) => {
@@ -1216,6 +1314,10 @@
         }
         const data = await res.json();
 
+        const facesCard = document.getElementById("facesCard");
+        if (facesCard) {
+          facesCard.style.display = data.faceCaptureEnabled ? "block" : "none";
+        }
         document.getElementById("camTitle").textContent = data.cameraName || "Kamera Utama";
         const rtspSubEl = document.getElementById("rtspSubtitle");
         const rtspSubText = data.rtspConfigured
