@@ -60,7 +60,7 @@ const DEFAULT_CONFIG = {
   authPass: "admin123",
   streamEnabled: true,
   detectorEnabled: true,
-  faceCaptureEnabled: false,
+  faceCaptureEnabled: true,
   showAiPerf: false,
   modelSize: "auto", // auto | 320 | 640
   streamFps: 12,
@@ -997,7 +997,7 @@ const server = http.createServer(async (req, res) => {
         authPass: nextAuthPass,
         streamEnabled: Boolean(body.streamEnabled),
         detectorEnabled: body.detectorEnabled !== false,
-        faceCaptureEnabled: Boolean(body.faceCaptureEnabled),
+        faceCaptureEnabled: body.faceCaptureEnabled !== false,
         showAiPerf: Boolean(body.showAiPerf),
         modelSize: ["auto", "320", "640"].includes(body.modelSize) ? body.modelSize : "auto",
         streamFps: Math.min(25, Math.max(5, Number(body.streamFps) || 20)),

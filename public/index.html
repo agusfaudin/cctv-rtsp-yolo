@@ -636,7 +636,7 @@
           </div>
           <div id="streamErrorBox" class="alert alert-error" style="display:none;"></div>
 
-          <div class="faces-card" id="facesCard" style="display:none;">
+          <div class="faces-card" id="facesCard">
             <div class="faces-head">
               <h3>Tangkapan Orang Terakhir (Maks. 10)</h3>
               <span class="faces-sub">In-memory saja • Tanpa simpan file • Auto-reset 00:00 WIB</span>
@@ -818,6 +818,10 @@
             <label class="check-card">
               <input type="checkbox" id="detectorEnabled" checked />
               <span style="font-size:0.86rem;">Aktifkan AI Counter (Orang, Mobil, Motor)</span>
+            </label>
+            <label class="check-card">
+              <input type="checkbox" id="faceCaptureEnabled" checked />
+              <span style="font-size:0.86rem;">Aktifkan Tangkapan Wajah 10 Orang Terakhir (in-memory)</span>
             </label>
             <label class="check-card">
               <input type="checkbox" id="showAiPerf" />
@@ -1454,6 +1458,7 @@
       document.getElementById("authPass").value = "";
       document.getElementById("streamEnabled").checked = Boolean(cfg.streamEnabled);
       document.getElementById("detectorEnabled").checked = cfg.detectorEnabled !== false;
+      document.getElementById("faceCaptureEnabled").checked = cfg.faceCaptureEnabled !== false;
       document.getElementById("showAiPerf").checked = Boolean(cfg.showAiPerf);
     }
 
@@ -1481,6 +1486,7 @@
         authPass: document.getElementById("authPass").value,
         streamEnabled: document.getElementById("streamEnabled").checked,
         detectorEnabled: document.getElementById("detectorEnabled").checked,
+        faceCaptureEnabled: document.getElementById("faceCaptureEnabled").checked,
         showAiPerf: document.getElementById("showAiPerf").checked
       };
       const res = await fetch("/api/config", {

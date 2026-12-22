@@ -516,7 +516,7 @@ def run():
     session.run(None, {input_name: dummy})
 
     tracker = SmartTracker(max_missed_frames=4, max_disappeared_sec=4.0, base_max_dist=0.35, max_dist_cap=0.68)
-    face_capture_enabled = os.environ.get("FACE_CAPTURE_ENABLED", "0").strip() == "1"
+    face_capture_enabled = os.environ.get("FACE_CAPTURE_ENABLED", "1").strip() == "1"
     face_cascade = load_face_cascade() if face_capture_enabled else None
     fps_state = {"last_ts": 0.0, "ema_fps": 0.0}
     prev_small_gray = None
