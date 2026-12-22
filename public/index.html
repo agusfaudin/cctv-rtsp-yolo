@@ -212,11 +212,12 @@
       aspect-ratio: 16 / 9;
       border: 1px solid rgba(255, 255, 255, 0.06);
     }
-    #liveStream {
+    #liveStream, #liveVideo {
       width: 100%; height: 100%;
       object-fit: contain;
       display: block;
     }
+    #liveVideo { display: none; background: #030712; }
     #overlayCanvas {
       position: absolute; inset: 0;
       width: 100%; height: 100%;
@@ -569,7 +570,8 @@
       <div class="live-grid">
         <div class="stage-card">
           <div class="video-stage" id="videoStage">
-            <img id="liveStream" src="/stream/mjpeg" alt="Realtime Live Stream" />
+            <video id="liveVideo" autoplay muted playsinline></video>
+            <img id="liveStream" src="" alt="Realtime Live Stream" />
             <canvas id="overlayCanvas"></canvas>
 
             <div class="hud-top">
@@ -835,8 +837,143 @@
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
 
+    let activeStreamMode = "";
+    let go2rtcWs = null;
+    let go2rtcMs = null;
+    let go2rtcReconnectTimer = null;
+
+    function stopGo2rtcPlayer() {
+      if (go2rtcReconnectTimer) { clearTimeout(go2rtcReconnectTimer); go2rtcReconnectTimer = null; }
+      if (go2rtcWs) {
+        try { go2rtcWs.close(); } catch (_) {}
+        go2rtcWs = null;
+      }
+      const video = document.getElementById("liveVideo");
+      if (video) {
+        video.pause();
+        video.removeAttribute("src");
+        try { video.load(); } catch (_) {}
+      }
+      if (go2rtcMs) {
+        try { if (go2rtcMs.readyState === "open") go2rtcMs.endOfStream(); } catch (_) {}
+        go2rtcMs = null;
+      }
+    }
+
+    function startMjpegPlayer() {
+      stopGo2rtcPlayer();
+      activeStreamMode = "mjpeg";
+      const video = document.getElementById("liveVideo");
+      const img = document.getElementById("liveStream");
+      video.style.display = "none";
+      img.style.display = "block";
+      img.src = `/stream/mjpeg?t=${Date.now()}`;
+    }
+
+    function startGo2rtcPlayer() {
+      if (!("MediaSource" in window)) {
+        startMjpegPlayer();
+        return;
+      }
+      stopGo2rtcPlayer();
+      activeStreamMode = "go2rtc";
+      const video = document.getElementById("liveVideo");
+      const img = document.getElementById("liveStream");
+      img.removeAttribute("src");
+      img.style.display = "none";
+      video.style.display = "block";
+
+      const ms = new MediaSource();
+      go2rtcMs = ms;
+      video.src = URL.createObjectURL(ms);
+
+      ms.addEventListener("sourceopen", () => {
+        if (go2rtcMs !== ms) return;
+        const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+        const ws = new WebSocket(`${proto}//${window.location.host}/go2rtc/api/ws?src=cctv`);
+        ws.binaryType = "arraybuffer";
+        go2rtcWs = ws;
+
+        let sb = null;
+        const queue = [];
+        let appending = false;
+
+        function flush() {
+          if (!sb || appending || queue.length === 0 || sb.updating) return;
+          appending = true;
+          try {
+            sb.appendBuffer(queue.shift());
+          } catch (_) {
+            appending = false;
+          }
+        }
+
+        ws.onopen = () => {
+          const candidates = [
+            "avc1.640029", "avc1.64002A", "avc1.640033",
+            "avc1.4D0029", "avc1.42E01E"
+          ].filter((c) => MediaSource.isTypeSupported(`video/mp4; codecs="${c}"`));
+          ws.send(JSON.stringify({ type: "mse", value: candidates.join(",") || "avc1.640029" }));
+        };
+
+        ws.onmessage = (ev) => {
+          if (typeof ev.data === "string") {
+            try {
+              const msg = JSON.parse(ev.data);
+              if (msg.type === "mse" && msg.value && ms.readyState === "open" && !sb) {
+                sb = ms.addSourceBuffer(msg.value);
+                sb.mode = "segments";
+                sb.addEventListener("updateend", () => {
+                  appending = false;
+                  // Keep live latency tight (< 1.5s)
+                  try {
+                    if (sb.buffered.length > 0) {
+                      const end = sb.buffered.end(sb.buffered.length - 1);
+                      if (video.currentTime < end - 2.0) {
+                        video.currentTime = end - 0.3;
+                      }
+                      if (video.buffered.length > 0 && end - video.buffered.start(0) > 10) {
+                        sb.remove(video.buffered.start(0), end - 4);
+                        return;
+                      }
+                    }
+                  } catch (_) {}
+                  flush();
+                });
+                video.play().catch(() => {});
+              } else if (msg.type === "error") {
+                startMjpegPlayer();
+              }
+            } catch (_) {}
+          } else {
+            queue.push(ev.data);
+            if (queue.length > 20) queue.shift();
+            flush();
+          }
+        };
+
+        ws.onclose = () => {
+          if (activeStreamMode === "go2rtc" && go2rtcWs === ws) {
+            go2rtcReconnectTimer = setTimeout(() => {
+              if (activeStreamMode === "go2rtc") startGo2rtcPlayer();
+            }, 2000);
+          }
+        };
+
+        ws.onerror = () => {
+          if (go2rtcWs === ws) {
+            try { ws.close(); } catch (_) {}
+          }
+        };
+      });
+    }
+
     function reloadMjpeg() {
-      document.getElementById("liveStream").src = `/stream/mjpeg?t=${Date.now()}`;
+      if (activeStreamMode === "go2rtc") {
+        startGo2rtcPlayer();
+      } else {
+        startMjpegPlayer();
+      }
     }
 
     function toggleFullscreen() {
@@ -1074,7 +1211,18 @@
 
         const hudDot = document.getElementById("hudDot");
         hudDot.style.background = data.stream.status === "running" ? "#10b981" : "#94a3b8";
-        document.getElementById("hudLabel").textContent = data.stream.status === "running" ? "LIVE" : data.stream.status.toUpperCase();
+        const desiredMode = (data.stream.mode === "go2rtc" && data.stream.go2rtcStatus === "running") ? "go2rtc" : "mjpeg";
+        const modeTag = desiredMode === "go2rtc" ? "H264" : "MJPEG";
+        document.getElementById("hudLabel").textContent = data.stream.status === "running"
+          ? `LIVE • ${modeTag}`
+          : data.stream.status.toUpperCase();
+        if (data.stream.status === "running" && activeStreamMode !== desiredMode) {
+          if (desiredMode === "go2rtc") startGo2rtcPlayer();
+          else startMjpegPlayer();
+        } else if (data.stream.status === "stopped" && activeStreamMode !== "") {
+          stopGo2rtcPlayer();
+          activeStreamMode = "";
+        }
 
         const cpuPct = data.system.cpuPercent ?? 0;
         const ramPct = data.system.memory.total

@@ -1,9 +1,10 @@
 const http = require("http");
+const net = require("net");
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const crypto = require("crypto");
-const { spawn, execFile } = require("child_process");
+const { spawn, execFile, execFileSync } = require("child_process");
 const { probeOnvif, discoverOnvif } = require("./onvif");
 
 const PORT = Number(process.env.PORT) || 3456;
@@ -15,10 +16,25 @@ const VENV_PYTHON = path.join(BASE_DIR, ".venv", "bin", "python");
 const DETECTOR_SCRIPT = path.join(BASE_DIR, "detector.py");
 const MODEL_320_PATH = path.join(BASE_DIR, "models", "yolov8n_320.onnx");
 const MODEL_640_PATH = path.join(BASE_DIR, "models", "yolov8n.onnx");
+const GO2RTC_LOCAL_BIN = path.join(BASE_DIR, "bin", "go2rtc");
+const GO2RTC_CONFIG_PATH = path.join(DATA_DIR, "go2rtc.yaml");
+const GO2RTC_API_HOST = "127.0.0.1";
+const GO2RTC_API_PORT = 1984;
+const GO2RTC_RTSP_PORT = 8554;
+const GO2RTC_STREAM_NAME = "cctv";
 
 function resolveModelPath() {
   if (fs.existsSync(MODEL_320_PATH)) return MODEL_320_PATH;
   return MODEL_640_PATH;
+}
+
+function resolveGo2rtcBin() {
+  if (fs.existsSync(GO2RTC_LOCAL_BIN)) return GO2RTC_LOCAL_BIN;
+  try {
+    const out = execFileSync("which", ["go2rtc"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    if (out) return out;
+  } catch (_) {}
+  return null;
 }
 
 const DEFAULT_CONFIG = {
@@ -190,6 +206,10 @@ setInterval(() => {
 const streamState = {
   status: "stopped", // stopped | connecting | running | error
   detectorStatus: "stopped", // stopped | loading | running | error
+  mode: resolveGo2rtcBin() ? "go2rtc" : "mjpeg", // go2rtc | mjpeg
+  go2rtcAvailable: Boolean(resolveGo2rtcBin()),
+  go2rtcStatus: "stopped", // stopped | connecting | running | error
+  go2rtcError: "",
   lastError: "",
   detectorError: "",
   startedAt: null,
@@ -200,11 +220,13 @@ const streamState = {
   inferMs: 0
 };
 
+let go2rtcProc = null;
 let ffmpegProc = null;
 let detectorProc = null;
 let detectorReady = false;
 let detectorBusy = false;
 let lastDetectSentAt = 0;
+let restartGo2rtcTimer = null;
 let restartFfmpegTimer = null;
 let restartDetectorTimer = null;
 let intentionalStop = false;
@@ -291,20 +313,126 @@ function stopChild(proc) {
 
 async function stopAll() {
   intentionalStop = true;
+  if (restartGo2rtcTimer) { clearTimeout(restartGo2rtcTimer); restartGo2rtcTimer = null; }
   if (restartFfmpegTimer) { clearTimeout(restartFfmpegTimer); restartFfmpegTimer = null; }
   if (restartDetectorTimer) { clearTimeout(restartDetectorTimer); restartDetectorTimer = null; }
 
+  const g = go2rtcProc;
   const f = ffmpegProc;
   const d = detectorProc;
+  go2rtcProc = null;
   ffmpegProc = null;
   detectorProc = null;
 
-  await Promise.all([stopChild(f), stopChild(d)]);
+  await Promise.all([stopChild(f), stopChild(d), stopChild(g)]);
   detectorReady = false;
   detectorBusy = false;
   streamState.status = "stopped";
+  streamState.go2rtcStatus = "stopped";
   streamState.detectorStatus = "stopped";
   latestBoxes = [];
+}
+
+function writeGo2rtcConfig() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const rtsp = config.rtspUrl.trim();
+  const yaml = [
+    "api:",
+    `  listen: "${GO2RTC_API_HOST}:${GO2RTC_API_PORT}"`,
+    "rtsp:",
+    `  listen: "${GO2RTC_API_HOST}:${GO2RTC_RTSP_PORT}"`,
+    "webrtc:",
+    '  listen: ""',
+    "log:",
+    "  level: warn",
+    "streams:",
+    `  ${GO2RTC_STREAM_NAME}:`,
+    `    - ${JSON.stringify(rtsp)}`,
+    ""
+  ].join("\n");
+  fs.writeFileSync(GO2RTC_CONFIG_PATH, yaml, "utf8");
+}
+
+function waitForGo2rtcApi(timeoutMs = 3500) {
+  const started = Date.now();
+  return new Promise((resolve) => {
+    function attempt() {
+      const req = http.get(
+        { host: GO2RTC_API_HOST, port: GO2RTC_API_PORT, path: "/api", timeout: 400 },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode >= 200 && res.statusCode < 500);
+        }
+      );
+      req.on("error", () => {
+        if (Date.now() - started >= timeoutMs) return resolve(false);
+        setTimeout(attempt, 200);
+      });
+      req.on("timeout", () => {
+        req.destroy();
+      });
+    }
+    attempt();
+  });
+}
+
+async function startGo2rtc() {
+  if (restartGo2rtcTimer) { clearTimeout(restartGo2rtcTimer); restartGo2rtcTimer = null; }
+  const bin = resolveGo2rtcBin();
+  streamState.go2rtcAvailable = Boolean(bin);
+  if (!bin || !config.streamEnabled || !config.rtspUrl.trim()) {
+    streamState.mode = "mjpeg";
+    streamState.go2rtcStatus = "stopped";
+    return false;
+  }
+  if (go2rtcProc) {
+    streamState.mode = "go2rtc";
+    return true;
+  }
+
+  writeGo2rtcConfig();
+  streamState.mode = "go2rtc";
+  streamState.go2rtcStatus = "connecting";
+  streamState.go2rtcError = "";
+
+  const proc = spawn(bin, ["-config", GO2RTC_CONFIG_PATH], { stdio: ["ignore", "ignore", "pipe"] });
+  go2rtcProc = proc;
+
+  let stderrBuf = "";
+  proc.stderr.on("data", (chunk) => {
+    stderrBuf = (stderrBuf + chunk.toString()).slice(-1000);
+  });
+
+  proc.on("exit", (code, signal) => {
+    if (go2rtcProc === proc) go2rtcProc = null;
+    if (intentionalStop) {
+      streamState.go2rtcStatus = "stopped";
+      return;
+    }
+    streamState.go2rtcStatus = "error";
+    streamState.go2rtcError = stderrBuf.trim().split("\n").slice(-2).join(" | ") || `go2rtc exit (${code || signal})`;
+    streamState.mode = "mjpeg";
+    if (config.streamEnabled && config.rtspUrl.trim()) {
+      restartGo2rtcTimer = setTimeout(async () => {
+        const ok = await startGo2rtc();
+        if (ok && ffmpegProc) {
+          const old = ffmpegProc;
+          ffmpegProc = null;
+          await stopChild(old);
+          startFfmpeg();
+        }
+      }, 5000);
+    }
+  });
+
+  const ready = await waitForGo2rtcApi(3500);
+  if (ready && go2rtcProc === proc) {
+    streamState.go2rtcStatus = "running";
+    streamState.status = "running";
+    return true;
+  }
+  streamState.mode = "mjpeg";
+  return false;
 }
 
 function startFfmpeg() {
@@ -312,11 +440,23 @@ function startFfmpeg() {
   if (!config.streamEnabled || !config.rtspUrl.trim() || ffmpegProc) return;
 
   intentionalStop = false;
-  streamState.status = "connecting";
+  if (streamState.mode !== "go2rtc") {
+    streamState.status = "connecting";
+  }
   streamState.lastError = "";
   streamState.startedAt = new Date().toISOString();
 
-  const fps = Math.min(25, Math.max(5, Number(config.streamFps) || 12));
+  // When go2rtc handles live H.264 passthrough, pull from local restream at low FPS strictly for AI!
+  const usingGo2rtc = Boolean(go2rtcProc && streamState.mode === "go2rtc" && streamState.go2rtcStatus === "running");
+  const inputUrl = usingGo2rtc
+    ? `rtsp://${GO2RTC_API_HOST}:${GO2RTC_RTSP_PORT}/${GO2RTC_STREAM_NAME}`
+    : config.rtspUrl.trim();
+  const targetDetectFps = Math.min(10, Math.max(1, Number(config.detectFps) || 4));
+  const fps = usingGo2rtc
+    ? Math.max(2, Math.min(6, targetDetectFps))
+    : Math.min(25, Math.max(5, Number(config.streamFps) || 12));
+  const jpegQ = usingGo2rtc ? "8" : "9";
+
   const args = [
     "-hide_banner",
     "-loglevel", "warning",
@@ -330,12 +470,12 @@ function startFfmpeg() {
     "-max_delay", "0",
     "-reorder_queue_size", "0",
     "-threads", "1",
-    "-i", config.rtspUrl.trim(),
+    "-i", inputUrl,
     "-an",
     "-vf", `fps=${fps},scale='min(640,iw)':-2:flags=fast_bilinear`,
     "-f", "image2pipe",
     "-vcodec", "mjpeg",
-    "-q:v", "9",
+    "-q:v", jpegQ,
     "-flush_packets", "1",
     "pipe:1"
   ];
@@ -534,6 +674,8 @@ function startDetector() {
 
 async function restartAll() {
   await stopAll();
+  intentionalStop = false;
+  await startGo2rtc();
   startFfmpeg();
   startDetector();
 }
@@ -694,7 +836,7 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    // Realtime MJPEG stream (zero storage)
+    // Realtime MJPEG stream (fallback / zero storage)
     if (req.method === "GET" && pathname === "/stream/mjpeg") {
       if (req.socket) req.socket.setNoDelay(true);
       res.writeHead(200, {
@@ -858,6 +1000,8 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && pathname === "/api/stream/start") {
       config.streamEnabled = true;
       saveConfig(config);
+      intentionalStop = false;
+      await startGo2rtc();
       startFfmpeg();
       startDetector();
       return sendJson(res, 200, { ok: true });
@@ -871,8 +1015,46 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, "0.0.0.0", () => {
+// Authenticated WebSocket proxy for go2rtc MSE/H.264 passthrough (keeps go2rtc on localhost:1984)
+server.on("upgrade", (req, clientSocket, head) => {
+  try {
+    const reqUrl = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+    if (!reqUrl.pathname.startsWith("/go2rtc/api/ws")) {
+      clientSocket.destroy();
+      return;
+    }
+    if (!getValidSession(req, false) || !go2rtcProc) {
+      clientSocket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+      clientSocket.destroy();
+      return;
+    }
+    const targetPath = reqUrl.pathname.replace(/^\/go2rtc/, "") + reqUrl.search;
+    const upstream = net.connect(GO2RTC_API_PORT, GO2RTC_API_HOST, () => {
+      const lines = [
+        `${req.method} ${targetPath} HTTP/1.1`,
+        `Host: ${GO2RTC_API_HOST}:${GO2RTC_API_PORT}`
+      ];
+      for (const [k, v] of Object.entries(req.headers)) {
+        const lower = k.toLowerCase();
+        if (lower === "host" || lower === "cookie") continue;
+        lines.push(`${k}: ${Array.isArray(v) ? v.join(", ") : v}`);
+      }
+      lines.push("", "");
+      upstream.write(lines.join("\r\n"));
+      if (head && head.length) upstream.write(head);
+      upstream.pipe(clientSocket);
+      clientSocket.pipe(upstream);
+    });
+    upstream.on("error", () => clientSocket.destroy());
+    clientSocket.on("error", () => upstream.destroy());
+  } catch (_) {
+    clientSocket.destroy();
+  }
+});
+
+server.listen(PORT, "0.0.0.0", async () => {
   console.log(`CCTV Realtime Counter running at http://0.0.0.0:${PORT}`);
+  await startGo2rtc();
   startFfmpeg();
   startDetector();
 });
