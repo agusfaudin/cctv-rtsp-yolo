@@ -2,6 +2,7 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
+const crypto = require("crypto");
 const { spawn, execFile } = require("child_process");
 const { probeOnvif, discoverOnvif } = require("./onvif");
 
@@ -27,6 +28,8 @@ const DEFAULT_CONFIG = {
   onvifPort: "",
   onvifUser: "",
   onvifPass: "",
+  authUser: "admin",
+  authPass: "admin123",
   streamEnabled: true,
   detectorEnabled: true,
   streamFps: 20,
@@ -37,6 +40,79 @@ const DEFAULT_CONFIG = {
   arah2Label: "Keluar",
   confThreshold: 0.35
 };
+
+// Session auth (in-memory, auto-logout after 6 hours of inactivity)
+const SESSION_COOKIE = "cctv_session";
+const SESSION_IDLE_TIMEOUT_MS = 6 * 60 * 60 * 1000;
+const sessions = new Map(); // token -> { user, createdAt, lastActivity }
+
+function sha256(str) {
+  return crypto.createHash("sha256").update(String(str)).digest();
+}
+
+function safeEqual(a, b) {
+  return crypto.timingSafeEqual(sha256(a), sha256(b));
+}
+
+function getAuthCredentials() {
+  return {
+    user: process.env.AUTH_USER || config.authUser || "admin",
+    pass: process.env.AUTH_PASS || config.authPass || "admin123"
+  };
+}
+
+function parseCookies(req) {
+  const out = {};
+  const header = req.headers.cookie || "";
+  for (const part of header.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    out[key] = decodeURIComponent(val);
+  }
+  return out;
+}
+
+function getValidSession(req, touchActivity = false) {
+  const cookies = parseCookies(req);
+  const token = cookies[SESSION_COOKIE];
+  if (!token) return null;
+  const sess = sessions.get(token);
+  if (!sess) return null;
+  const now = Date.now();
+  if (now - sess.lastActivity > SESSION_IDLE_TIMEOUT_MS) {
+    sessions.delete(token);
+    return null;
+  }
+  if (touchActivity) {
+    sess.lastActivity = now;
+  }
+  return { token, ...sess };
+}
+
+function setSessionCookie(res, token) {
+  res.setHeader(
+    "Set-Cookie",
+    `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${Math.floor(SESSION_IDLE_TIMEOUT_MS / 1000)}`
+  );
+}
+
+function clearSessionCookie(res) {
+  res.setHeader(
+    "Set-Cookie",
+    `${SESSION_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0`
+  );
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [token, sess] of sessions.entries()) {
+    if (now - sess.lastActivity > SESSION_IDLE_TIMEOUT_MS) {
+      sessions.delete(token);
+    }
+  }
+}, 5 * 60 * 1000);
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(PUBLIC_DIR, { recursive: true });
@@ -521,11 +597,95 @@ const server = http.createServer(async (req, res) => {
   const pathname = reqUrl.pathname;
 
   try {
+    // Public assets (favicon)
+    if (req.method === "GET" && (pathname === "/favicon.png" || pathname === "/favicon.ico")) {
+      const iconPath = path.join(PUBLIC_DIR, "favicon.png");
+      if (fs.existsSync(iconPath)) {
+        res.writeHead(200, {
+          "Content-Type": "image/png",
+          "Cache-Control": "public, max-age=86400"
+        });
+        return res.end(fs.readFileSync(iconPath));
+      }
+      res.writeHead(204);
+      return res.end();
+    }
+
+    // Login page (public)
+    if (req.method === "GET" && pathname === "/login") {
+      if (getValidSession(req, false)) {
+        res.writeHead(302, { Location: "/" });
+        return res.end();
+      }
+      const loginPath = path.join(PUBLIC_DIR, "login.html");
+      const content = fs.readFileSync(loginPath);
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      return res.end(content);
+    }
+
+    // Auth endpoints (public)
+    if (req.method === "POST" && pathname === "/api/auth/login") {
+      const body = await readJsonBody(req);
+      const creds = getAuthCredentials();
+      const userOk = safeEqual(body.username || "", creds.user);
+      const passOk = safeEqual(body.password || "", creds.pass);
+      if (!userOk || !passOk) {
+        return sendJson(res, 401, { ok: false, error: "Username atau password salah." });
+      }
+      const token = crypto.randomBytes(32).toString("hex");
+      const now = Date.now();
+      sessions.set(token, { user: creds.user, createdAt: now, lastActivity: now });
+      setSessionCookie(res, token);
+      return sendJson(res, 200, { ok: true, user: creds.user, expiresAt: now + SESSION_IDLE_TIMEOUT_MS });
+    }
+
+    if (req.method === "POST" && pathname === "/api/auth/logout") {
+      const cookies = parseCookies(req);
+      const token = cookies[SESSION_COOKIE];
+      if (token) sessions.delete(token);
+      clearSessionCookie(res);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // Protected dashboard page
     if (req.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
+      if (!getValidSession(req, false)) {
+        const hadCookie = Boolean(parseCookies(req)[SESSION_COOKIE]);
+        res.writeHead(302, { Location: hadCookie ? "/login?reason=expired" : "/login" });
+        return res.end();
+      }
       const htmlPath = path.join(PUBLIC_DIR, "index.html");
       const content = fs.readFileSync(htmlPath);
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
       return res.end(content);
+    }
+
+    // All remaining API/stream endpoints require a valid session.
+    // Background reads/streams do NOT extend lastActivity so true 6h idle auto-logout works.
+    const isPassiveRoute =
+      pathname === "/stream/mjpeg" ||
+      pathname === "/api/events" ||
+      pathname === "/api/status" ||
+      pathname === "/api/auth/me";
+    const session = getValidSession(req, !isPassiveRoute);
+    if (!session) {
+      return sendJson(res, 401, { ok: false, error: "Unauthorized" });
+    }
+
+    if (req.method === "GET" && pathname === "/api/auth/me") {
+      return sendJson(res, 200, {
+        ok: true,
+        user: session.user,
+        lastActivity: session.lastActivity,
+        expiresAt: session.lastActivity + SESSION_IDLE_TIMEOUT_MS
+      });
+    }
+
+    if (req.method === "POST" && pathname === "/api/auth/ping") {
+      return sendJson(res, 200, {
+        ok: true,
+        expiresAt: session.lastActivity + SESSION_IDLE_TIMEOUT_MS
+      });
     }
 
     // Realtime MJPEG stream (zero storage)
@@ -580,11 +740,19 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "GET" && pathname === "/api/config") {
-      return sendJson(res, 200, config);
+      const safeCfg = { ...config };
+      delete safeCfg.authPass;
+      safeCfg.authUser = config.authUser || "admin";
+      safeCfg.authPassConfigured = true;
+      return sendJson(res, 200, safeCfg);
     }
 
     if (req.method === "POST" && pathname === "/api/config") {
       const body = await readJsonBody(req);
+      const nextAuthUser = String(body.authUser ?? config.authUser ?? "admin").trim().slice(0, 60) || "admin";
+      const nextAuthPass = (typeof body.authPass === "string" && body.authPass.length > 0)
+        ? body.authPass.slice(0, 128)
+        : (config.authPass || "admin123");
       config = {
         cameraName: String(body.cameraName || "Kamera Utama").trim().slice(0, 60),
         rtspUrl: String(body.rtspUrl || "").trim(),
@@ -592,6 +760,8 @@ const server = http.createServer(async (req, res) => {
         onvifPort: String(body.onvifPort ?? config.onvifPort ?? "").trim().slice(0, 10),
         onvifUser: String(body.onvifUser ?? config.onvifUser ?? "").trim().slice(0, 60),
         onvifPass: String(body.onvifPass ?? config.onvifPass ?? "").slice(0, 100),
+        authUser: nextAuthUser,
+        authPass: nextAuthPass,
         streamEnabled: Boolean(body.streamEnabled),
         detectorEnabled: body.detectorEnabled !== false,
         streamFps: Math.min(25, Math.max(5, Number(body.streamFps) || 20)),
@@ -604,7 +774,10 @@ const server = http.createServer(async (req, res) => {
       };
       saveConfig(config);
       await restartAll();
-      return sendJson(res, 200, { ok: true, config });
+      const safeCfg = { ...config };
+      delete safeCfg.authPass;
+      safeCfg.authPassConfigured = true;
+      return sendJson(res, 200, { ok: true, config: safeCfg });
     }
 
     if (req.method === "POST" && pathname === "/api/counter/reset") {

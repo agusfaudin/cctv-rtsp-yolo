@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CCTV AI Counter — Live Dashboard</title>
+  <link rel="icon" type="image/png" href="/favicon.png" />
+  <link rel="apple-touch-icon" href="/favicon.png" />
   <style>
     :root {
       --bg-base: #070b14;
@@ -553,7 +555,10 @@
         <button class="tab-btn active" data-tab="live">Live Monitoring</button>
         <button class="tab-btn" data-tab="settings">Pengaturan</button>
       </div>
-      <div class="wib-clock" id="statWib">Memuat waktu WIB...</div>
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <div class="wib-clock" id="statWib">Memuat waktu WIB...</div>
+        <button class="btn btn-ghost" style="padding:7px 12px; font-size:0.8rem;" onclick="doLogout()" title="Keluar dari dashboard">Logout</button>
+      </div>
     </div>
 
     <!-- LIVE MONITORING -->
@@ -765,6 +770,19 @@
               <label for="confThreshold">Sensitivitas AI (Confidence 0.15 - 0.9, disarankan 0.30 - 0.45 untuk motor cepat/malam)</label>
               <input type="number" id="confThreshold" min="0.15" max="0.9" step="0.05" value="0.35" />
             </div>
+            <hr style="border:none; border-top:1px solid var(--border); margin:16px 0 14px;" />
+            <h3 style="margin-bottom:10px;">Akun Login Dashboard</h3>
+            <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px;">
+              <div class="form-group">
+                <label for="authUser">Username Login</label>
+                <input type="text" id="authUser" placeholder="admin" />
+              </div>
+              <div class="form-group">
+                <label for="authPass">Password Baru (opsional)</label>
+                <input type="password" id="authPass" placeholder="Kosongkan jika tetap" />
+              </div>
+            </div>
+            <p style="font-size:0.74rem; color:var(--text-dim);">Auto-logout aktif setelah <strong>6 jam</strong> tanpa aktivitas pengguna.</p>
           </div>
         </div>
 
@@ -1002,6 +1020,10 @@
     async function refreshStatus() {
       try {
         const res = await fetch("/api/status");
+        if (res.status === 401) {
+          window.location.replace("/login?reason=expired");
+          return;
+        }
         const data = await res.json();
 
         document.getElementById("camTitle").textContent = data.cameraName || "Kamera Utama";
@@ -1096,7 +1118,9 @@
       document.getElementById("linePosVal").textContent = `${Math.round(pos * 100)}%`;
       document.getElementById("arah1Label").value = cfg.arah1Label || "Masuk";
       document.getElementById("arah2Label").value = cfg.arah2Label || "Keluar";
-      document.getElementById("confThreshold").value = cfg.confThreshold ?? 0.4;
+      document.getElementById("confThreshold").value = cfg.confThreshold ?? 0.35;
+      document.getElementById("authUser").value = cfg.authUser || "admin";
+      document.getElementById("authPass").value = "";
       document.getElementById("streamEnabled").checked = Boolean(cfg.streamEnabled);
       document.getElementById("detectorEnabled").checked = cfg.detectorEnabled !== false;
     }
@@ -1119,6 +1143,8 @@
         arah1Label: document.getElementById("arah1Label").value,
         arah2Label: document.getElementById("arah2Label").value,
         confThreshold: Number(document.getElementById("confThreshold").value),
+        authUser: document.getElementById("authUser").value.trim(),
+        authPass: document.getElementById("authPass").value,
         streamEnabled: document.getElementById("streamEnabled").checked,
         detectorEnabled: document.getElementById("detectorEnabled").checked
       };
@@ -1211,6 +1237,39 @@
         msgBox.innerHTML = `<div class="alert alert-error">Tidak ada perangkat ONVIF merespons broadcast LAN. Isi IP ONVIF secara manual (mis. 192.168.1.15).</div>`;
       }
     }
+
+    async function doLogout() {
+      try {
+        await fetch("/api/auth/logout", { method: "POST" });
+      } catch (_) {}
+      window.location.replace("/login");
+    }
+
+    // Idle auto-logout heartbeat (6 hours without user interaction)
+    const IDLE_LIMIT_MS = 6 * 60 * 60 * 1000;
+    let lastUserActivityAt = Date.now();
+    let lastPingSentAt = Date.now();
+
+    function onUserActivity() {
+      const now = Date.now();
+      lastUserActivityAt = now;
+      if (now - lastPingSentAt >= 60 * 1000) {
+        lastPingSentAt = now;
+        fetch("/api/auth/ping", { method: "POST" })
+          .then((res) => {
+            if (res.status === 401) window.location.replace("/login?reason=expired");
+          })
+          .catch(() => {});
+      }
+    }
+    ["mousemove", "mousedown", "keydown", "scroll", "touchstart", "click"].forEach((evt) => {
+      window.addEventListener(evt, onUserActivity, { passive: true });
+    });
+    setInterval(() => {
+      if (Date.now() - lastUserActivityAt > IDLE_LIMIT_MS) {
+        doLogout();
+      }
+    }, 30 * 1000);
 
     loadConfig();
     refreshStatus();

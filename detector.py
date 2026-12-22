@@ -50,14 +50,16 @@ def compute_iou(box_a, box_b):
 
 class SmartTracker:
     """
-    Normalized, time-aware tracker with constant-velocity prediction,
+    Normalized, frame- and time-aware tracker with constant-velocity prediction,
     IoU + distance association, and rider/motor class stabilization.
+    Safe even at very low CPU FPS (e.g. 0.5-1.5 FPS on Orange Pi Zero 3).
     """
 
-    def __init__(self, max_disappeared_sec=1.0, base_max_dist=0.28, max_dist_cap=0.48):
+    def __init__(self, max_missed_frames=4, max_disappeared_sec=4.0, base_max_dist=0.35, max_dist_cap=0.68):
         self.next_id = 1
         self.tracks = {}   # id -> dict
         self.counted = set()
+        self.max_missed_frames = max_missed_frames
         self.max_disappeared_sec = max_disappeared_sec
         self.base_max_dist = base_max_dist
         self.max_dist_cap = max_dist_cap
@@ -86,6 +88,7 @@ class SmartTracker:
             "label": label,
             "last_seen": now,
             "hits": 1,
+            "missed": 0,
         }
         return oid
 
@@ -96,7 +99,8 @@ class SmartTracker:
     def _prune(self, now):
         stale = [
             oid for oid, tr in self.tracks.items()
-            if (now - tr["last_seen"]) > self.max_disappeared_sec
+            if tr["missed"] > self.max_missed_frames
+            and (now - tr["last_seen"]) > self.max_disappeared_sec
         ]
         for oid in stale:
             self._deregister(oid)
@@ -109,9 +113,10 @@ class SmartTracker:
         if now is None:
             now = time.monotonic()
 
-        self._prune(now)
-
         if not detections:
+            for tr in self.tracks.values():
+                tr["missed"] += 1
+            self._prune(now)
             return []
 
         if not self.tracks:
@@ -126,11 +131,11 @@ class SmartTracker:
 
         for r, oid in enumerate(track_ids):
             tr = self.tracks[oid]
-            dt = max(0.0, min(0.8, now - tr["last_seen"]))
+            dt = max(0.0, min(2.0, now - tr["last_seen"]))
             pred_x = tr["cx"] + tr["vx"] * dt
             pred_y = tr["cy"] + tr["vy"] * dt
-            # Allow larger matching radius when frames are further apart (fast motor)
-            max_dist = min(self.max_dist_cap, self.base_max_dist + 0.35 * dt)
+            # Allow larger matching radius when frames are further apart (low FPS / fast motor)
+            max_dist = min(self.max_dist_cap, self.base_max_dist + 0.30 * dt)
             tr_label = tr["label"]
             tr_box = tr["box"][:4]
 
@@ -152,7 +157,7 @@ class SmartTracker:
                 cost = best_dist - (0.18 * iou)
                 if not same_class:
                     # Only bridge rider <-> motor when overlap or proximity is strong
-                    if iou < 0.20 and best_dist > 0.12:
+                    if iou < 0.15 and best_dist > 0.22:
                         continue
                     cost += 0.08
                 pairs.append((cost, r, c))
@@ -185,12 +190,18 @@ class SmartTracker:
             tr["box"] = box
             tr["last_seen"] = now
             tr["hits"] += 1
+            tr["missed"] = 0
             tr["votes"][label] = tr["votes"].get(label, 0) + 1
             tr["label"] = self._effective_label(tr)
 
             used_rows.add(r)
             used_cols.add(c)
             tracked.append((oid, cx, cy, tr["label"], box, (prev_x, prev_y)))
+
+        for r, oid in enumerate(track_ids):
+            if r not in used_rows:
+                self.tracks[oid]["missed"] += 1
+        self._prune(now)
 
         for c in range(len(detections)):
             if c not in used_cols:
@@ -475,7 +486,7 @@ def run():
     dummy = np.zeros((1, 3, in_h, in_w), dtype=np.float32)
     session.run(None, {input_name: dummy})
 
-    tracker = SmartTracker(max_disappeared_sec=1.0, base_max_dist=0.28, max_dist_cap=0.48)
+    tracker = SmartTracker(max_missed_frames=4, max_disappeared_sec=4.0, base_max_dist=0.35, max_dist_cap=0.68)
     face_cascade = load_face_cascade()
     fps_state = {"last_ts": 0.0, "ema_fps": 0.0}
 
