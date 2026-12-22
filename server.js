@@ -1,0 +1,660 @@
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+const os = require("os");
+const { spawn, execFile } = require("child_process");
+const { probeOnvif, discoverOnvif } = require("./onvif");
+
+const PORT = Number(process.env.PORT) || 3456;
+const BASE_DIR = __dirname;
+const DATA_DIR = path.join(BASE_DIR, "data");
+const CONFIG_PATH = path.join(DATA_DIR, "config.json");
+const PUBLIC_DIR = path.join(BASE_DIR, "public");
+const VENV_PYTHON = path.join(BASE_DIR, ".venv", "bin", "python");
+const DETECTOR_SCRIPT = path.join(BASE_DIR, "detector.py");
+const MODEL_PATH = path.join(BASE_DIR, "models", "yolov8n.onnx");
+
+const DEFAULT_CONFIG = {
+  cameraName: "Kamera Utama",
+  rtspUrl: "",
+  onvifHost: "192.168.1.15",
+  onvifPort: "",
+  onvifUser: "",
+  onvifPass: "",
+  streamEnabled: true,
+  detectorEnabled: true,
+  streamFps: 15,
+  detectFps: 4,
+  lineOrientation: "horizontal", // horizontal | vertical
+  linePosition: 0.5,             // 0.1 .. 0.9
+  arah1Label: "Masuk",
+  arah2Label: "Keluar",
+  confThreshold: 0.4
+};
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+fs.mkdirSync(PUBLIC_DIR, { recursive: true });
+
+function loadConfig() {
+  try {
+    if (fs.existsSync(CONFIG_PATH)) {
+      const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
+      return { ...DEFAULT_CONFIG, ...raw };
+    }
+  } catch (err) {
+    console.error("Failed to read config.json:", err.message);
+  }
+  saveConfig(DEFAULT_CONFIG);
+  return { ...DEFAULT_CONFIG };
+}
+
+function saveConfig(cfg) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2), "utf8");
+}
+
+let config = loadConfig();
+
+// WIB (Asia/Jakarta, UTC+7) date helper
+function getWibDateString(date = new Date()) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).format(date);
+}
+
+function getWibTimeString(date = new Date()) {
+  return new Intl.DateTimeFormat("id-ID", {
+    timeZone: "Asia/Jakarta",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false
+  }).format(date);
+}
+
+// Pure in-memory counter (no storage at all, resets daily at 00:00 WIB)
+const counts = {
+  dateWib: getWibDateString(),
+  lastResetAt: new Date().toISOString(),
+  arah1: { orang: 0, mobil: 0, motor: 0 },
+  arah2: { orang: 0, mobil: 0, motor: 0 }
+};
+
+function resetCounts(reason = "auto_00_wib") {
+  counts.dateWib = getWibDateString();
+  counts.lastResetAt = new Date().toISOString();
+  counts.arah1 = { orang: 0, mobil: 0, motor: 0 };
+  counts.arah2 = { orang: 0, mobil: 0, motor: 0 };
+  console.log(`Counter reset (${reason}) at WIB date ${counts.dateWib} ${getWibTimeString()}`);
+  broadcastSse({ type: "counts", counts });
+}
+
+// Check every 5 seconds for 00:00 WIB rollover
+setInterval(() => {
+  const todayWib = getWibDateString();
+  if (todayWib !== counts.dateWib) {
+    resetCounts("auto_00_wib");
+  }
+}, 5000);
+
+const streamState = {
+  status: "stopped", // stopped | connecting | running | error
+  detectorStatus: "stopped", // stopped | loading | running | error
+  lastError: "",
+  detectorError: "",
+  startedAt: null,
+  lastFrameAt: null
+};
+
+let ffmpegProc = null;
+let detectorProc = null;
+let detectorReady = false;
+let detectorBusy = false;
+let lastDetectSentAt = 0;
+let restartFfmpegTimer = null;
+let restartDetectorTimer = null;
+let intentionalStop = false;
+
+const mjpegClients = new Set();
+const sseClients = new Set();
+let latestBoxes = [];
+
+function broadcastSse(payload) {
+  const data = `data: ${JSON.stringify(payload)}\n\n`;
+  for (const res of sseClients) {
+    try {
+      res.write(data);
+    } catch (_) {
+      sseClients.delete(res);
+    }
+  }
+}
+
+function maybeSendFrameToDetector(jpegBuf) {
+  if (!detectorProc || !detectorReady || detectorBusy) return;
+  const stdin = detectorProc.stdin;
+  if (!stdin || stdin.destroyed || !stdin.writable || stdin.writableNeedDrain) return;
+
+  const detectFps = Math.min(15, Math.max(1, Number(config.detectFps) || 4));
+  const minInterval = 1000 / detectFps;
+  const now = Date.now();
+  if (now - lastDetectSentAt < minInterval) return;
+
+  lastDetectSentAt = now;
+  detectorBusy = true;
+  const header = Buffer.allocUnsafe(4);
+  header.writeUInt32BE(jpegBuf.length, 0);
+  try {
+    stdin.write(header);
+    stdin.write(jpegBuf);
+  } catch (_) {
+    detectorBusy = false;
+  }
+}
+
+const CRLF = Buffer.from("\r\n");
+
+function broadcastJpegFrame(jpegBuf) {
+  streamState.lastFrameAt = Date.now();
+  if (streamState.status !== "running") {
+    streamState.status = "running";
+  }
+  if (mjpegClients.size > 0) {
+    const header = Buffer.from(
+      `--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpegBuf.length}\r\n\r\n`
+    );
+    const packet = Buffer.concat([header, jpegBuf, CRLF]);
+    for (const res of mjpegClients) {
+      if (res.writableNeedDrain || (res.socket && res.socket.writableLength > 64 * 1024)) continue;
+      try {
+        res.write(packet);
+      } catch (_) {
+        mjpegClients.delete(res);
+      }
+    }
+  }
+  maybeSendFrameToDetector(jpegBuf);
+}
+
+function stopChild(proc) {
+  return new Promise((resolve) => {
+    if (!proc) return resolve();
+    const timer = setTimeout(() => {
+      try { proc.kill("SIGKILL"); } catch (_) {}
+    }, 3000);
+    proc.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    try {
+      proc.kill("SIGTERM");
+    } catch (_) {
+      clearTimeout(timer);
+      resolve();
+    }
+  });
+}
+
+async function stopAll() {
+  intentionalStop = true;
+  if (restartFfmpegTimer) { clearTimeout(restartFfmpegTimer); restartFfmpegTimer = null; }
+  if (restartDetectorTimer) { clearTimeout(restartDetectorTimer); restartDetectorTimer = null; }
+
+  const f = ffmpegProc;
+  const d = detectorProc;
+  ffmpegProc = null;
+  detectorProc = null;
+
+  await Promise.all([stopChild(f), stopChild(d)]);
+  detectorReady = false;
+  detectorBusy = false;
+  streamState.status = "stopped";
+  streamState.detectorStatus = "stopped";
+  latestBoxes = [];
+}
+
+function startFfmpeg() {
+  if (restartFfmpegTimer) { clearTimeout(restartFfmpegTimer); restartFfmpegTimer = null; }
+  if (!config.streamEnabled || !config.rtspUrl.trim() || ffmpegProc) return;
+
+  intentionalStop = false;
+  streamState.status = "connecting";
+  streamState.lastError = "";
+  streamState.startedAt = new Date().toISOString();
+
+  const fps = Math.min(25, Math.max(5, Number(config.streamFps) || 15));
+  const args = [
+    "-hide_banner",
+    "-loglevel", "warning",
+    "-rtsp_transport", "tcp",
+    "-timeout", "10000000",
+    "-analyzeduration", "200000",
+    "-probesize", "131072",
+    "-fflags", "+nobuffer+discardcorrupt+flush_packets",
+    "-avioflags", "direct",
+    "-flags", "low_delay",
+    "-max_delay", "0",
+    "-reorder_queue_size", "0",
+    "-threads", "2",
+    "-i", config.rtspUrl.trim(),
+    "-an",
+    "-vf", `fps=${fps},scale=800:-2:flags=fast_bilinear`,
+    "-f", "image2pipe",
+    "-vcodec", "mjpeg",
+    "-q:v", "8",
+    "-flush_packets", "1",
+    "pipe:1"
+  ];
+
+  const proc = spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"] });
+  ffmpegProc = proc;
+
+  let buf = Buffer.alloc(0);
+  const SOI = Buffer.from([0xff, 0xd8]);
+  const EOI = Buffer.from([0xff, 0xd9]);
+
+  proc.stdout.on("data", (chunk) => {
+    buf = buf.length > 0 ? Buffer.concat([buf, chunk]) : chunk;
+    if (buf.length > 2 * 1024 * 1024) {
+      buf = Buffer.alloc(0);
+      return;
+    }
+    let latestFrame = null;
+    while (true) {
+      const start = buf.indexOf(SOI);
+      if (start === -1) {
+        buf = Buffer.alloc(0);
+        break;
+      }
+      const end = buf.indexOf(EOI, start + 2);
+      if (end === -1) {
+        if (start > 0) buf = buf.subarray(start);
+        break;
+      }
+      latestFrame = buf.subarray(start, end + 2);
+      buf = buf.subarray(end + 2);
+    }
+    if (latestFrame) {
+      broadcastJpegFrame(latestFrame);
+    }
+  });
+
+  let stderrBuf = "";
+  proc.stderr.on("data", (chunk) => {
+    stderrBuf = (stderrBuf + chunk.toString()).slice(-1500);
+  });
+
+  proc.on("exit", (code, signal) => {
+    if (ffmpegProc === proc) ffmpegProc = null;
+    latestBoxes = [];
+    broadcastSse({ type: "frame", boxes: [] });
+    if (intentionalStop) {
+      streamState.status = "stopped";
+      return;
+    }
+    streamState.status = "error";
+    streamState.lastError = stderrBuf.trim().split("\n").slice(-2).join(" | ") || `FFmpeg exit (${code || signal})`;
+    if (config.streamEnabled && config.rtspUrl.trim()) {
+      restartFfmpegTimer = setTimeout(startFfmpeg, 4000);
+    }
+  });
+}
+
+function startDetector() {
+  if (restartDetectorTimer) { clearTimeout(restartDetectorTimer); restartDetectorTimer = null; }
+  if (!config.streamEnabled || !config.detectorEnabled || !config.rtspUrl.trim() || detectorProc) return;
+
+  if (!fs.existsSync(VENV_PYTHON) || !fs.existsSync(MODEL_PATH)) {
+    streamState.detectorStatus = "error";
+    streamState.detectorError = !fs.existsSync(MODEL_PATH)
+      ? "Model AI (yolov8n.onnx) belum tersedia"
+      : "Python venv belum siap";
+    return;
+  }
+
+  streamState.detectorStatus = "loading";
+  streamState.detectorError = "";
+  detectorReady = false;
+  detectorBusy = false;
+  lastDetectSentAt = 0;
+
+  const detectFps = Math.min(15, Math.max(1, Number(config.detectFps) || 4));
+  const proc = spawn(VENV_PYTHON, [DETECTOR_SCRIPT], {
+    env: {
+      ...process.env,
+      INPUT_MODE: "stdin",
+      RTSP_URL: config.rtspUrl.trim(),
+      MODEL_PATH,
+      DETECT_FPS: String(detectFps),
+      ORT_THREADS: "2",
+      LINE_ORIENTATION: config.lineOrientation || "horizontal",
+      LINE_POSITION: String(config.linePosition ?? 0.5),
+      CONF_THRESHOLD: String(config.confThreshold ?? 0.4)
+    },
+    stdio: ["pipe", "pipe", "pipe"]
+  });
+  detectorProc = proc;
+  proc.stdin.on("error", () => {});
+
+  let lineBuf = "";
+  proc.stdout.on("data", (chunk) => {
+    lineBuf += chunk.toString();
+    const lines = lineBuf.split("\n");
+    lineBuf = lines.pop() || "";
+
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      try {
+        const msg = JSON.parse(line);
+        if (msg.type === "ready") {
+          detectorReady = true;
+          detectorBusy = false;
+          streamState.detectorStatus = "running";
+        } else if (msg.type === "error") {
+          detectorBusy = false;
+          streamState.detectorStatus = "error";
+          streamState.detectorError = msg.message || "Detector error";
+        } else if (msg.type === "detections") {
+          detectorBusy = false;
+          streamState.detectorStatus = "running";
+          latestBoxes = msg.boxes || [];
+          let changed = false;
+          for (const ev of msg.events || []) {
+            if (counts[ev.direction] && counts[ev.direction][ev.label] !== undefined) {
+              counts[ev.direction][ev.label] += 1;
+              changed = true;
+            }
+          }
+          broadcastSse({
+            type: "frame",
+            boxes: latestBoxes,
+            counts: changed ? counts : undefined
+          });
+        }
+      } catch (_) {}
+    }
+  });
+
+  let stderrBuf = "";
+  proc.stderr.on("data", (chunk) => {
+    stderrBuf = (stderrBuf + chunk.toString()).slice(-1500);
+  });
+
+  proc.on("exit", (code, signal) => {
+    if (detectorProc === proc) {
+      detectorProc = null;
+      detectorReady = false;
+      detectorBusy = false;
+    }
+    latestBoxes = [];
+    if (intentionalStop) {
+      streamState.detectorStatus = "stopped";
+      return;
+    }
+    streamState.detectorStatus = "error";
+    if (!streamState.detectorError) {
+      streamState.detectorError = stderrBuf.trim().split("\n").slice(-2).join(" | ") || `Detector exit (${code || signal})`;
+    }
+    if (config.streamEnabled && config.detectorEnabled && config.rtspUrl.trim()) {
+      restartDetectorTimer = setTimeout(startDetector, 5000);
+    }
+  });
+}
+
+async function restartAll() {
+  await stopAll();
+  startFfmpeg();
+  startDetector();
+}
+
+function maskRtspUrl(rawUrl) {
+  if (!rawUrl) return "";
+  return rawUrl.replace(/(\/\/[^:]+:)([^@]+)(@)/, "$1******$3");
+}
+
+// Accurate CPU usage % from /proc/stat (matching CasaOS / top)
+let prevCpuSnap = null;
+let currentCpuPercent = 0;
+
+function readProcStatCpu() {
+  try {
+    const line = fs.readFileSync("/proc/stat", "utf8").split("\n")[0];
+    const parts = line.trim().split(/\s+/).slice(1).map(Number);
+    const idle = (parts[3] || 0) + (parts[4] || 0); // idle + iowait
+    const total = parts.reduce((acc, n) => acc + (n || 0), 0);
+    return { idle, total };
+  } catch (_) {
+    return null;
+  }
+}
+
+prevCpuSnap = readProcStatCpu();
+setInterval(() => {
+  const cur = readProcStatCpu();
+  if (cur && prevCpuSnap) {
+    const totalDiff = cur.total - prevCpuSnap.total;
+    const idleDiff = cur.idle - prevCpuSnap.idle;
+    if (totalDiff > 0) {
+      currentCpuPercent = Math.max(0, Math.min(100, Math.round(((totalDiff - idleDiff) / totalDiff) * 100)));
+    }
+  }
+  if (cur) prevCpuSnap = cur;
+}, 2000);
+
+function sendJson(res, status, data) {
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store"
+  });
+  res.end(JSON.stringify(data));
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = "";
+    req.on("data", (chunk) => {
+      data += chunk;
+      if (data.length > 512 * 1024) reject(new Error("Payload too large"));
+    });
+    req.on("end", () => {
+      try {
+        resolve(data ? JSON.parse(data) : {});
+      } catch (_) {
+        reject(new Error("Invalid JSON"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  const reqUrl = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+  const pathname = reqUrl.pathname;
+
+  try {
+    if (req.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
+      const htmlPath = path.join(PUBLIC_DIR, "index.html");
+      const content = fs.readFileSync(htmlPath);
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      return res.end(content);
+    }
+
+    // Realtime MJPEG stream (zero storage)
+    if (req.method === "GET" && pathname === "/stream/mjpeg") {
+      if (req.socket) req.socket.setNoDelay(true);
+      res.writeHead(200, {
+        "Content-Type": "multipart/x-mixed-replace; boundary=frame",
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+        "Connection": "keep-alive"
+      });
+      mjpegClients.add(res);
+      req.on("close", () => mjpegClients.delete(res));
+      return;
+    }
+
+    // Realtime SSE for bounding boxes + 2-way counts
+    if (req.method === "GET" && pathname === "/api/events") {
+      if (req.socket) req.socket.setNoDelay(true);
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache",
+        "Connection": "keep-alive"
+      });
+      res.write(`data: ${JSON.stringify({ type: "init", counts, boxes: latestBoxes })}\n\n`);
+      sseClients.add(res);
+      req.on("close", () => sseClients.delete(res));
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/api/status") {
+      const totalMem = os.totalmem();
+      const freeMem = os.freemem();
+      return sendJson(res, 200, {
+        cameraName: config.cameraName,
+        rtspConfigured: Boolean(config.rtspUrl && config.rtspUrl.trim()),
+        rtspMasked: maskRtspUrl(config.rtspUrl),
+        wibTime: `${getWibDateString()} ${getWibTimeString()} WIB`,
+        stream: { ...streamState },
+        counts,
+        line: {
+          orientation: config.lineOrientation,
+          position: config.linePosition,
+          arah1Label: config.arah1Label,
+          arah2Label: config.arah2Label
+        },
+        system: {
+          cpuPercent: currentCpuPercent,
+          loadAvg: os.loadavg().map((n) => Number(n.toFixed(2))),
+          memory: { total: totalMem, used: totalMem - freeMem }
+        }
+      });
+    }
+
+    if (req.method === "GET" && pathname === "/api/config") {
+      return sendJson(res, 200, config);
+    }
+
+    if (req.method === "POST" && pathname === "/api/config") {
+      const body = await readJsonBody(req);
+      config = {
+        cameraName: String(body.cameraName || "Kamera Utama").trim().slice(0, 60),
+        rtspUrl: String(body.rtspUrl || "").trim(),
+        onvifHost: String(body.onvifHost ?? config.onvifHost ?? "192.168.1.15").trim().slice(0, 100),
+        onvifPort: String(body.onvifPort ?? config.onvifPort ?? "").trim().slice(0, 10),
+        onvifUser: String(body.onvifUser ?? config.onvifUser ?? "").trim().slice(0, 60),
+        onvifPass: String(body.onvifPass ?? config.onvifPass ?? "").slice(0, 100),
+        streamEnabled: Boolean(body.streamEnabled),
+        detectorEnabled: body.detectorEnabled !== false,
+        streamFps: Math.min(25, Math.max(5, Number(body.streamFps) || 15)),
+        detectFps: Math.min(15, Math.max(1, Number(body.detectFps) || 4)),
+        lineOrientation: body.lineOrientation === "vertical" ? "vertical" : "horizontal",
+        linePosition: Math.min(0.9, Math.max(0.1, Number(body.linePosition) || 0.5)),
+        arah1Label: String(body.arah1Label || "Masuk").trim().slice(0, 24),
+        arah2Label: String(body.arah2Label || "Keluar").trim().slice(0, 24),
+        confThreshold: Math.min(0.9, Math.max(0.2, Number(body.confThreshold) || 0.4))
+      };
+      saveConfig(config);
+      await restartAll();
+      return sendJson(res, 200, { ok: true, config });
+    }
+
+    if (req.method === "POST" && pathname === "/api/counter/reset") {
+      resetCounts("manual");
+      return sendJson(res, 200, { ok: true, counts });
+    }
+
+    if (req.method === "GET" && pathname === "/api/onvif/discover") {
+      const devices = await discoverOnvif(2500);
+      return sendJson(res, 200, { ok: true, devices });
+    }
+
+    if (req.method === "POST" && pathname === "/api/onvif/probe") {
+      const body = await readJsonBody(req);
+      try {
+        const result = await probeOnvif({
+          host: body.host ?? config.onvifHost,
+          port: body.port ?? config.onvifPort,
+          username: body.username ?? config.onvifUser,
+          password: body.password ?? config.onvifPass
+        });
+        return sendJson(res, 200, { ok: true, ...result });
+      } catch (err) {
+        return sendJson(res, 200, { ok: false, error: err.message });
+      }
+    }
+
+    if (req.method === "POST" && pathname === "/api/test-rtsp") {
+      const body = await readJsonBody(req);
+      const rtspUrl = String(body.rtspUrl || config.rtspUrl || "").trim();
+      if (!rtspUrl || (!rtspUrl.startsWith("rtsp://") && !rtspUrl.startsWith("rtsps://"))) {
+        return sendJson(res, 400, { ok: false, error: "URL harus diawali rtsp:// atau rtsps://" });
+      }
+      execFile(
+        "ffprobe",
+        [
+          "-v", "error",
+          "-rtsp_transport", "tcp",
+          "-timeout", "5000000",
+          "-show_entries", "stream=codec_type,codec_name,width,height",
+          "-of", "json",
+          rtspUrl
+        ],
+        { timeout: 10000 },
+        (err, stdout, stderr) => {
+          if (err) {
+            return sendJson(res, 200, { ok: false, error: (stderr || err.message).trim() });
+          }
+          try {
+            const parsed = JSON.parse(stdout || "{}");
+            return sendJson(res, 200, { ok: true, streams: parsed.streams || [] });
+          } catch (_) {
+            return sendJson(res, 200, { ok: true, streams: [] });
+          }
+        }
+      );
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/stream/restart") {
+      await restartAll();
+      return sendJson(res, 200, { ok: true });
+    }
+    if (req.method === "POST" && pathname === "/api/stream/stop") {
+      config.streamEnabled = false;
+      saveConfig(config);
+      await stopAll();
+      return sendJson(res, 200, { ok: true });
+    }
+    if (req.method === "POST" && pathname === "/api/stream/start") {
+      config.streamEnabled = true;
+      saveConfig(config);
+      startFfmpeg();
+      startDetector();
+      return sendJson(res, 200, { ok: true });
+    }
+
+    res.writeHead(404);
+    res.end("Not Found");
+  } catch (err) {
+    console.error("Request error:", err);
+    sendJson(res, 500, { error: err.message || "Internal server error" });
+  }
+});
+
+server.listen(PORT, "0.0.0.0", () => {
+  console.log(`CCTV Realtime Counter running at http://0.0.0.0:${PORT}`);
+  startFfmpeg();
+  startDetector();
+});
+
+async function shutdown() {
+  await stopAll();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 2000);
+}
+
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);

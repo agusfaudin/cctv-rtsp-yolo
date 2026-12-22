@@ -1,0 +1,999 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CCTV AI Counter — Live Dashboard</title>
+  <style>
+    :root {
+      --bg-base: #070b14;
+      --bg-surface: rgba(17, 24, 39, 0.78);
+      --bg-card: rgba(30, 41, 59, 0.55);
+      --bg-elevated: rgba(15, 23, 42, 0.85);
+      --border: rgba(148, 163, 184, 0.14);
+      --border-strong: rgba(148, 163, 184, 0.28);
+      --text: #f8fafc;
+      --text-dim: #94a3b8;
+      --accent: #3b82f6;
+      --accent-glow: rgba(59, 130, 246, 0.25);
+      --green: #10b981;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --radius: 14px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background-color: var(--bg-base);
+      background-image:
+        radial-gradient(ellipse 80% 50% at 20% -10%, rgba(59, 130, 246, 0.14), transparent),
+        radial-gradient(ellipse 60% 40% at 90% 10%, rgba(16, 185, 129, 0.08), transparent);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 18px 20px 28px;
+      line-height: 1.45;
+    }
+    .app { max-width: 1280px; margin: 0 auto; }
+
+    /* Top Command Bar */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      padding: 14px 18px;
+      background: var(--bg-surface);
+      backdrop-filter: blur(14px);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      margin-bottom: 18px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-icon {
+      width: 40px; height: 40px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #2563eb, #06b6d4);
+      display: grid; place-items: center;
+      box-shadow: 0 4px 16px rgba(37, 99, 235, 0.35);
+      flex-shrink: 0;
+    }
+    .brand-text h1 {
+      font-size: 1.08rem;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .brand-text p { font-size: 0.78rem; color: var(--text-dim); margin-top: 2px; }
+
+    .status-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 600;
+      background: rgba(15, 23, 42, 0.75);
+      border: 1px solid var(--border);
+      color: var(--text-dim);
+      font-variant-numeric: tabular-nums;
+    }
+    .dot {
+      width: 7px; height: 7px; border-radius: 50%;
+      background: var(--text-dim);
+    }
+    .pill.running { color: #6ee7b7; border-color: rgba(16, 185, 129, 0.35); background: rgba(16, 185, 129, 0.1); }
+    .pill.running .dot { background: var(--green); box-shadow: 0 0 8px var(--green); animation: pulse 1.8s infinite; }
+    .pill.connecting, .pill.loading { color: #fcd34d; border-color: rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.1); }
+    .pill.connecting .dot, .pill.loading .dot { background: var(--amber); }
+    .pill.error { color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); background: rgba(239, 68, 68, 0.1); }
+    .pill.error .dot { background: var(--red); }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.25); }
+    }
+
+    .mini-bar {
+      width: 36px; height: 5px;
+      background: rgba(148, 163, 184, 0.2);
+      border-radius: 99px;
+      overflow: hidden;
+    }
+    .mini-bar > i {
+      display: block; height: 100%; width: 0%;
+      background: var(--accent);
+      transition: width 0.4s ease;
+    }
+
+    /* Segmented Tabs */
+    .nav-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .segmented {
+      display: inline-flex;
+      background: var(--bg-surface);
+      padding: 4px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+    }
+    .tab-btn {
+      background: transparent;
+      color: var(--text-dim);
+      border: none;
+      padding: 8px 18px;
+      border-radius: 7px;
+      cursor: pointer;
+      font-size: 0.85rem;
+      font-weight: 600;
+      transition: all 0.2s;
+    }
+    .tab-btn:hover { color: var(--text); }
+    .tab-btn.active {
+      background: var(--accent);
+      color: #fff;
+      box-shadow: 0 2px 10px var(--accent-glow);
+    }
+    .wib-clock {
+      font-size: 0.82rem;
+      color: var(--text-dim);
+      background: var(--bg-surface);
+      padding: 7px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .panel { display: none; }
+    .panel.active { display: block; }
+
+    /* Main Live Layout */
+    .live-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 360px;
+      gap: 18px;
+      align-items: start;
+    }
+    @media (max-width: 980px) {
+      .live-grid { grid-template-columns: 1fr; }
+    }
+
+    .stage-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px;
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.35);
+    }
+    .video-stage {
+      position: relative;
+      background: #030712;
+      border-radius: 10px;
+      overflow: hidden;
+      aspect-ratio: 16 / 9;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+    }
+    #liveStream {
+      width: 100%; height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+    #overlayCanvas {
+      position: absolute; inset: 0;
+      width: 100%; height: 100%;
+      pointer-events: none;
+    }
+    .hud-top {
+      position: absolute; top: 12px; left: 12px; right: 12px;
+      display: flex; justify-content: space-between; align-items: center;
+      pointer-events: none;
+      z-index: 4;
+    }
+    .hud-tag {
+      background: rgba(2, 6, 23, 0.72);
+      backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      padding: 5px 10px;
+      border-radius: 8px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .hud-actions { display: flex; gap: 6px; pointer-events: auto; }
+    .icon-btn {
+      background: rgba(2, 6, 23, 0.72);
+      backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #fff;
+      width: 32px; height: 32px;
+      border-radius: 8px;
+      display: grid; place-items: center;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .icon-btn:hover { background: rgba(59, 130, 246, 0.75); }
+
+    .empty-overlay {
+      position: absolute; inset: 0;
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      gap: 12px;
+      background: rgba(7, 11, 20, 0.9);
+      backdrop-filter: blur(6px);
+      text-align: center;
+      padding: 24px;
+      z-index: 6;
+    }
+
+    .dock {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .btn-group { display: flex; flex-wrap: wrap; gap: 8px; }
+    .btn {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      padding: 8px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 0.82rem;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: transform 0.1s, opacity 0.15s, background 0.15s;
+    }
+    .btn:hover { opacity: 0.92; }
+    .btn:active { transform: scale(0.98); }
+    .btn-ghost { background: rgba(51, 65, 85, 0.65); border: 1px solid var(--border); }
+    .btn-ghost:hover { background: rgba(71, 85, 105, 0.8); }
+    .btn-green { background: #059669; }
+    .btn-red { background: #dc2626; }
+
+    /* Sidebar Counters */
+    .sidebar { display: flex; flex-direction: column; gap: 12px; }
+    .hero-card {
+      background: linear-gradient(145deg, rgba(30, 58, 138, 0.45), rgba(15, 23, 42, 0.85));
+      border: 1px solid rgba(59, 130, 246, 0.3);
+      border-radius: var(--radius);
+      padding: 16px;
+    }
+    .hero-top {
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;
+    }
+    .hero-label { font-size: 0.76rem; color: #93c5fd; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+    .hero-num { font-size: 2.1rem; font-weight: 700; letter-spacing: -0.02em; margin: 4px 0; font-variant-numeric: tabular-nums; }
+    .hero-meta { font-size: 0.74rem; color: var(--text-dim); }
+
+    .cat-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px;
+    }
+    .cat-head {
+      display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;
+    }
+    .cat-title { display: flex; align-items: center; gap: 9px; font-weight: 600; font-size: 0.95rem; }
+    .cat-icon {
+      width: 30px; height: 30px; border-radius: 8px;
+      display: grid; place-items: center;
+    }
+    .cat-orang .cat-icon { background: rgba(16, 185, 129, 0.15); color: var(--green); }
+    .cat-mobil .cat-icon { background: rgba(59, 130, 246, 0.15); color: #60a5fa; }
+    .cat-motor .cat-icon { background: rgba(245, 158, 11, 0.15); color: var(--amber); }
+
+    .cat-total { font-size: 1.35rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .split-bar {
+      height: 6px; border-radius: 99px; background: rgba(148, 163, 184, 0.15);
+      overflow: hidden; display: flex; margin-bottom: 10px;
+    }
+    .split-a1 { background: #38bdf8; transition: width 0.3s ease; }
+    .split-a2 { background: #a78bfa; transition: width 0.3s ease; }
+
+    .dir-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .dir-box {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 8px 10px;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .dir-box span { font-size: 0.76rem; color: var(--text-dim); }
+    .dir-box strong { font-size: 1.02rem; font-variant-numeric: tabular-nums; }
+
+    /* Live Event Feed */
+    .feed-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+    }
+    .feed-title { font-size: 0.78rem; font-weight: 600; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 8px; }
+    .feed-list { list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 0.78rem; max-height: 120px; overflow-y: auto; }
+    .feed-item {
+      display: flex; justify-content: space-between;
+      padding: 5px 8px; border-radius: 6px;
+      background: rgba(15, 23, 42, 0.6);
+      color: var(--text-dim);
+    }
+    .feed-item b { color: var(--text); }
+
+    /* Settings */
+    .settings-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 18px;
+    }
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+    }
+    .card h3 { font-size: 1rem; margin-bottom: 14px; font-weight: 600; }
+    .form-group { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+    label { font-size: 0.8rem; color: var(--text-dim); font-weight: 500; }
+    input[type="text"], input[type="number"], select {
+      background: var(--bg-elevated);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: 9px;
+      padding: 10px 12px;
+      font-size: 0.88rem;
+      width: 100%;
+      outline: none;
+    }
+    input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow); }
+    input[type="range"] { width: 100%; accent-color: var(--accent); }
+    .check-card {
+      display: flex; align-items: center; gap: 10px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      padding: 10px 12px;
+      border-radius: 9px;
+      margin-bottom: 10px;
+      cursor: pointer;
+    }
+    .check-card input { width: 16px; height: 16px; accent-color: var(--accent); }
+
+    .alert { padding: 10px 14px; border-radius: 9px; font-size: 0.82rem; margin-top: 12px; }
+    .alert-error { background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.35); color: #fca5a5; }
+    .alert-success { background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); color: #6ee7b7; }
+    .alert-info { background: rgba(59, 130, 246, 0.12); border: 1px solid rgba(59, 130, 246, 0.35); color: #93c5fd; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+            <circle cx="12" cy="13" r="4"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1 id="camTitle">Kamera Utama</h1>
+          <p id="rtspSubtitle">RTSP belum dikonfigurasi • Zero Storage Mode</p>
+        </div>
+      </div>
+
+      <div class="status-pills">
+        <span id="streamPill" class="pill"><i class="dot"></i><span>Stream: Stopped</span></span>
+        <span id="aiPill" class="pill"><i class="dot"></i><span>AI: Stopped</span></span>
+        <span class="pill">
+          <span>CPU <b id="cpuVal">0%</b></span>
+          <span class="mini-bar"><i id="cpuBar"></i></span>
+        </span>
+        <span class="pill">
+          <span>RAM <b id="ramVal">0%</b></span>
+          <span class="mini-bar"><i id="ramBar"></i></span>
+        </span>
+      </div>
+    </header>
+
+    <div class="nav-row">
+      <div class="segmented">
+        <button class="tab-btn active" data-tab="live">Live Monitoring</button>
+        <button class="tab-btn" data-tab="settings">Pengaturan</button>
+      </div>
+      <div class="wib-clock" id="statWib">Memuat waktu WIB...</div>
+    </div>
+
+    <!-- LIVE MONITORING -->
+    <section id="tab-live" class="panel active">
+      <div class="live-grid">
+        <div class="stage-card">
+          <div class="video-stage" id="videoStage">
+            <img id="liveStream" src="/stream/mjpeg" alt="Realtime Live Stream" />
+            <canvas id="overlayCanvas"></canvas>
+
+            <div class="hud-top">
+              <div class="hud-tag">
+                <i class="dot" id="hudDot"></i>
+                <span id="hudLabel">LIVE</span>
+              </div>
+              <div class="hud-actions">
+                <button class="icon-btn" title="Refresh Video" onclick="reloadMjpeg()">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                </button>
+                <button class="icon-btn" title="Fullscreen" onclick="toggleFullscreen()">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div id="liveOverlay" class="empty-overlay" style="display:none;">
+              <div id="overlayText" style="color:var(--text-dim); max-width:340px;">Stream belum aktif.</div>
+              <button id="overlayBtn" class="btn" onclick="switchTab('settings')">Buka Pengaturan RTSP</button>
+            </div>
+          </div>
+
+          <div class="dock">
+            <div class="btn-group">
+              <button class="btn btn-green" onclick="streamAction('start')">Start</button>
+              <button class="btn btn-ghost" onclick="streamAction('restart')">Restart</button>
+              <button class="btn btn-red" onclick="streamAction('stop')">Stop</button>
+            </div>
+            <span style="font-size:0.76rem; color:var(--text-dim);" id="ramDetail">RAM: -</span>
+          </div>
+          <div id="streamErrorBox" class="alert alert-error" style="display:none;"></div>
+        </div>
+
+        <aside class="sidebar">
+          <div class="hero-card">
+            <div class="hero-top">
+              <div>
+                <div class="hero-label">Total Trafik Hari Ini</div>
+                <div class="hero-num" id="grandTotal">0</div>
+              </div>
+              <button class="btn btn-ghost" style="padding:5px 10px; font-size:0.74rem;" onclick="manualReset()">Reset 0</button>
+            </div>
+            <div class="hero-meta">Auto-reset <strong>00:00 WIB</strong> • Tanggal: <span id="countDate">-</span></div>
+          </div>
+
+          <div class="cat-card cat-orang">
+            <div class="cat-head">
+              <div class="cat-title">
+                <span class="cat-icon">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                </span>
+                <span>Orang</span>
+              </div>
+              <span class="cat-total" id="tot-orang">0</span>
+            </div>
+            <div class="split-bar"><div class="split-a1" id="bar1-orang" style="width:50%"></div><div class="split-a2" id="bar2-orang" style="width:50%"></div></div>
+            <div class="dir-grid">
+              <div class="dir-box"><span class="lbl-arah1">Masuk</span><strong id="a1-orang">0</strong></div>
+              <div class="dir-box"><span class="lbl-arah2">Keluar</span><strong id="a2-orang">0</strong></div>
+            </div>
+          </div>
+
+          <div class="cat-card cat-mobil">
+            <div class="cat-head">
+              <div class="cat-title">
+                <span class="cat-icon">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 16H9m10 0h3v-3.15a1 1 0 0 0-.84-.99L16 11l-2.7-3.6a1 1 0 0 0-.8-.4H5.24a2 2 0 0 0-1.8 1.1l-.8 1.63A6 6 0 0 0 2 12.42V16h2"/><circle cx="6.5" cy="16.5" r="2.5"/><circle cx="16.5" cy="16.5" r="2.5"/></svg>
+                </span>
+                <span>Mobil</span>
+              </div>
+              <span class="cat-total" id="tot-mobil">0</span>
+            </div>
+            <div class="split-bar"><div class="split-a1" id="bar1-mobil" style="width:50%"></div><div class="split-a2" id="bar2-mobil" style="width:50%"></div></div>
+            <div class="dir-grid">
+              <div class="dir-box"><span class="lbl-arah1">Masuk</span><strong id="a1-mobil">0</strong></div>
+              <div class="dir-box"><span class="lbl-arah2">Keluar</span><strong id="a2-mobil">0</strong></div>
+            </div>
+          </div>
+
+          <div class="cat-card cat-motor">
+            <div class="cat-head">
+              <div class="cat-title">
+                <span class="cat-icon">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="5.5" cy="17.5" r="3.5"/><circle cx="18.5" cy="17.5" r="3.5"/><path d="M15 6a1 1 0 1 0 0-2 1 1 0 0 0 0 2zm-3 11.5V14l-3-3 4-3 2 3h2"/></svg>
+                </span>
+                <span>Motor</span>
+              </div>
+              <span class="cat-total" id="tot-motor">0</span>
+            </div>
+            <div class="split-bar"><div class="split-a1" id="bar1-motor" style="width:50%"></div><div class="split-a2" id="bar2-motor" style="width:50%"></div></div>
+            <div class="dir-grid">
+              <div class="dir-box"><span class="lbl-arah1">Masuk</span><strong id="a1-motor">0</strong></div>
+              <div class="dir-box"><span class="lbl-arah2">Keluar</span><strong id="a2-motor">0</strong></div>
+            </div>
+          </div>
+
+          <div class="feed-card">
+            <div class="feed-title">Aktivitas Lintasan Terakhir</div>
+            <ul class="feed-list" id="feedList">
+              <li class="feed-item"><span>Menunggu objek melintas...</span></li>
+            </ul>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="tab-settings" class="panel">
+      <form id="settingsForm" onsubmit="saveSettings(event)">
+        <div class="settings-grid">
+          <div class="card">
+            <h3>Koneksi Kamera ONVIF / RTSP</h3>
+            <div class="form-group">
+              <label for="cameraName">Nama Kamera</label>
+              <input type="text" id="cameraName" required />
+            </div>
+            <div style="display:grid; grid-template-columns: 2fr 1fr; gap:10px;">
+              <div class="form-group">
+                <label for="onvifHost">IP / Host ONVIF</label>
+                <input type="text" id="onvifHost" placeholder="192.168.1.15" />
+              </div>
+              <div class="form-group">
+                <label for="onvifPort">Port ONVIF (opsional)</label>
+                <input type="text" id="onvifPort" placeholder="Auto (80/8000/8899)" />
+              </div>
+            </div>
+            <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px;">
+              <div class="form-group">
+                <label for="onvifUser">Username Kamera</label>
+                <input type="text" id="onvifUser" placeholder="admin" />
+              </div>
+              <div class="form-group">
+                <label for="onvifPass">Password Kamera</label>
+                <input type="password" id="onvifPass" placeholder="••••••" />
+              </div>
+            </div>
+            <div class="btn-group" style="margin-bottom:12px;">
+              <button type="button" class="btn btn-ghost" onclick="probeOnvif()">Ambil RTSP dari ONVIF</button>
+              <button type="button" class="btn btn-ghost" onclick="discoverOnvif()">Scan ONVIF LAN</button>
+            </div>
+            <div id="onvifProfilesWrap" class="form-group" style="display:none;">
+              <label for="onvifProfileSelect">Pilih Stream Profile ONVIF</label>
+              <select id="onvifProfileSelect" onchange="selectOnvifProfile(this.value)"></select>
+            </div>
+            <div class="form-group">
+              <label for="rtspUrl">Alamat RTSP (otomatis dari ONVIF atau isi manual)</label>
+              <input type="text" id="rtspUrl" placeholder="rtsp://username:password@192.168.1.15:554/stream1" />
+            </div>
+            <div class="form-group">
+              <label for="streamFps">FPS Live Stream (5 - 25)</label>
+              <input type="number" id="streamFps" min="5" max="25" value="15" />
+            </div>
+            <div class="form-group">
+              <label for="detectFps">FPS Deteksi AI (1 - 15, disarankan 3-5)</label>
+              <input type="number" id="detectFps" min="1" max="15" value="4" />
+            </div>
+            <label class="check-card">
+              <input type="checkbox" id="streamEnabled" checked />
+              <span style="font-size:0.86rem;">Aktifkan Live Stream</span>
+            </label>
+            <label class="check-card">
+              <input type="checkbox" id="detectorEnabled" checked />
+              <span style="font-size:0.86rem;">Aktifkan AI Counter (Orang, Mobil, Motor)</span>
+            </label>
+          </div>
+
+          <div class="card">
+            <h3>Garis Counter 2 Arah &amp; AI</h3>
+            <div class="form-group">
+              <label for="lineOrientation">Orientasi Garis</label>
+              <select id="lineOrientation">
+                <option value="horizontal">Horizontal (Atas ↔ Bawah)</option>
+                <option value="vertical">Vertikal (Kiri ↔ Kanan)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="linePosition">Posisi Garis: <b id="linePosVal">50%</b></label>
+              <input type="range" id="linePosition" min="0.1" max="0.9" step="0.05" value="0.5"
+                oninput="document.getElementById('linePosVal').textContent = Math.round(this.value * 100) + '%'" />
+            </div>
+            <div class="form-group">
+              <label for="arah1Label">Label Arah 1 (Atas→Bawah / Kiri→Kanan)</label>
+              <input type="text" id="arah1Label" value="Masuk" />
+            </div>
+            <div class="form-group">
+              <label for="arah2Label">Label Arah 2 (Bawah→Atas / Kanan→Kiri)</label>
+              <input type="text" id="arah2Label" value="Keluar" />
+            </div>
+            <div class="form-group">
+              <label for="confThreshold">Sensitivitas AI (Confidence 0.2 - 0.9)</label>
+              <input type="number" id="confThreshold" min="0.2" max="0.9" step="0.05" value="0.4" />
+            </div>
+          </div>
+        </div>
+
+        <div class="btn-group" style="margin-top:16px;">
+          <button type="submit" class="btn">Simpan &amp; Terapkan</button>
+          <button type="button" class="btn btn-ghost" onclick="testRtsp()">Test Koneksi RTSP</button>
+        </div>
+        <div id="settingsMsg"></div>
+      </form>
+    </section>
+  </div>
+
+  <script>
+    let lineCfg = { orientation: "horizontal", position: 0.5, arah1Label: "Masuk", arah2Label: "Keluar" };
+    let latestBoxes = [];
+    let prevCounts = null;
+    const feedItems = [];
+
+    function formatBytes(bytes) {
+      if (!bytes) return "-";
+      const units = ["B", "KB", "MB", "GB"];
+      let i = 0, val = bytes;
+      while (val >= 1024 && i < units.length - 1) { val /= 1024; i++; }
+      return `${val.toFixed(1)} ${units[i]}`;
+    }
+
+    function switchTab(name) {
+      document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+      document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${name}`));
+      if (name === "settings") loadConfig();
+    }
+
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    });
+
+    function reloadMjpeg() {
+      document.getElementById("liveStream").src = `/stream/mjpeg?t=${Date.now()}`;
+    }
+
+    function toggleFullscreen() {
+      const el = document.getElementById("videoStage");
+      if (!document.fullscreenElement) {
+        el.requestFullscreen?.().catch(() => {});
+      } else {
+        document.exitFullscreen?.();
+      }
+    }
+
+    function pushFeed(text) {
+      const now = new Date().toLocaleTimeString("id-ID", { hour12: false });
+      feedItems.unshift({ time: now, text });
+      if (feedItems.length > 6) feedItems.pop();
+      const ul = document.getElementById("feedList");
+      ul.innerHTML = feedItems
+        .map((item) => `<li class="feed-item"><span>${item.text}</span><b>${item.time}</b></li>`)
+        .join("");
+    }
+
+    function updateCountsUI(c) {
+      if (!c) return;
+      document.getElementById("countDate").textContent = c.dateWib || "-";
+
+      if (prevCounts && prevCounts.dateWib === c.dateWib) {
+        for (const k of ["orang", "mobil", "motor"]) {
+          const d1 = (c.arah1?.[k] || 0) - (prevCounts.arah1?.[k] || 0);
+          const d2 = (c.arah2?.[k] || 0) - (prevCounts.arah2?.[k] || 0);
+          if (d1 > 0) pushFeed(`${k.toUpperCase()} → ${lineCfg.arah1Label || "Masuk"} (+${d1})`);
+          if (d2 > 0) pushFeed(`${k.toUpperCase()} → ${lineCfg.arah2Label || "Keluar"} (+${d2})`);
+        }
+      }
+      prevCounts = JSON.parse(JSON.stringify(c));
+
+      let grand = 0;
+      for (const k of ["orang", "mobil", "motor"]) {
+        const v1 = c.arah1?.[k] || 0;
+        const v2 = c.arah2?.[k] || 0;
+        const tot = v1 + v2;
+        grand += tot;
+        document.getElementById(`a1-${k}`).textContent = v1;
+        document.getElementById(`a2-${k}`).textContent = v2;
+        document.getElementById(`tot-${k}`).textContent = tot;
+
+        const p1 = tot > 0 ? (v1 / tot) * 100 : 50;
+        const p2 = tot > 0 ? (v2 / tot) * 100 : 50;
+        document.getElementById(`bar1-${k}`).style.width = `${p1}%`;
+        document.getElementById(`bar2-${k}`).style.width = `${p2}%`;
+      }
+      document.getElementById("grandTotal").textContent = grand;
+    }
+
+    function drawOverlay() {
+      const canvas = document.getElementById("overlayCanvas");
+      const rect = canvas.getBoundingClientRect();
+      if (canvas.width !== rect.width || canvas.height !== rect.height) {
+        canvas.width = rect.width || 640;
+        canvas.height = rect.height || 360;
+      }
+      const ctx = canvas.getContext("2d");
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // Counting line + direction labels
+      ctx.save();
+      ctx.strokeStyle = "#f59e0b";
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      if (lineCfg.orientation === "vertical") {
+        const x = w * (lineCfg.position || 0.5);
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, h);
+        ctx.stroke();
+        ctx.fillStyle = "rgba(245, 158, 11, 0.9)";
+        ctx.font = "bold 12px sans-serif";
+        ctx.fillText(`◀ ${lineCfg.arah2Label || "Keluar"}`, Math.max(8, x - 70), 22);
+        ctx.fillText(`${lineCfg.arah1Label || "Masuk"} ▶`, Math.min(w - 75, x + 8), 22);
+      } else {
+        const y = h * (lineCfg.position || 0.5);
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+        ctx.fillStyle = "rgba(245, 158, 11, 0.9)";
+        ctx.font = "bold 12px sans-serif";
+        ctx.fillText(`▲ ${lineCfg.arah2Label || "Keluar"}`, 12, Math.max(16, y - 8));
+        ctx.fillText(`▼ ${lineCfg.arah1Label || "Masuk"}`, 12, Math.min(h - 8, y + 16));
+      }
+      ctx.restore();
+
+      const colors = { orang: "#10b981", mobil: "#3b82f6", motor: "#f59e0b" };
+      ctx.font = "600 11px sans-serif";
+      for (const b of latestBoxes) {
+        const bx = b.x * w, by = b.y * h, bw = b.w * w, bh = b.h * h;
+        const col = colors[b.label] || "#fff";
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(bx, by, bw, bh);
+
+        const tag = `${b.label} #${b.id}`;
+        const tw = ctx.measureText(tag).width + 10;
+        ctx.fillStyle = col;
+        ctx.fillRect(bx, Math.max(0, by - 18), tw, 18);
+        ctx.fillStyle = "#000";
+        ctx.fillText(tag, bx + 5, Math.max(13, by - 5));
+      }
+    }
+
+    const evtSource = new EventSource("/api/events");
+    evtSource.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.counts) updateCountsUI(msg.counts);
+        if (msg.boxes) {
+          latestBoxes = msg.boxes;
+          drawOverlay();
+        }
+      } catch (_) {}
+    };
+
+    function setPill(id, label, state) {
+      const el = document.getElementById(id);
+      el.className = `pill ${state}`;
+      el.querySelector("span").textContent = `${label}: ${state}`;
+    }
+
+    async function refreshStatus() {
+      try {
+        const res = await fetch("/api/status");
+        const data = await res.json();
+
+        document.getElementById("camTitle").textContent = data.cameraName || "Kamera Utama";
+        document.getElementById("rtspSubtitle").textContent = data.rtspConfigured
+          ? `${data.rtspMasked} • Zero Storage Mode`
+          : "RTSP belum dikonfigurasi • Zero Storage Mode";
+
+        setPill("streamPill", "Stream", data.stream.status);
+        setPill("aiPill", "AI", data.stream.detectorStatus);
+
+        const hudDot = document.getElementById("hudDot");
+        hudDot.style.background = data.stream.status === "running" ? "#10b981" : "#94a3b8";
+        document.getElementById("hudLabel").textContent = data.stream.status === "running" ? "LIVE" : data.stream.status.toUpperCase();
+
+        const cpuPct = data.system.cpuPercent ?? 0;
+        const ramPct = data.system.memory.total
+          ? Math.round((data.system.memory.used / data.system.memory.total) * 100)
+          : 0;
+
+        document.getElementById("cpuVal").textContent = `${cpuPct}%`;
+        document.getElementById("cpuBar").style.width = `${cpuPct}%`;
+        document.getElementById("ramVal").textContent = `${ramPct}%`;
+        document.getElementById("ramBar").style.width = `${ramPct}%`;
+        document.getElementById("ramDetail").textContent =
+          `RAM: ${formatBytes(data.system.memory.used)} / ${formatBytes(data.system.memory.total)}`;
+        document.getElementById("statWib").textContent = data.wibTime || "-";
+
+        if (data.line) {
+          lineCfg = data.line;
+          document.querySelectorAll(".lbl-arah1").forEach((el) => (el.textContent = data.line.arah1Label || "Masuk"));
+          document.querySelectorAll(".lbl-arah2").forEach((el) => (el.textContent = data.line.arah2Label || "Keluar"));
+          drawOverlay();
+        }
+        updateCountsUI(data.counts);
+
+        const overlay = document.getElementById("liveOverlay");
+        const overlayText = document.getElementById("overlayText");
+        const overlayBtn = document.getElementById("overlayBtn");
+        if (!data.rtspConfigured) {
+          overlay.style.display = "flex";
+          overlayText.textContent = "Alamat RTSP belum diisi. Silakan masukkan di menu Pengaturan.";
+          overlayBtn.style.display = "inline-flex";
+        } else if (data.stream.status === "stopped") {
+          overlay.style.display = "flex";
+          overlayText.textContent = "Stream sedang berhenti. Klik Start untuk memulai.";
+          overlayBtn.style.display = "none";
+        } else {
+          overlay.style.display = "none";
+        }
+
+        const errs = [data.stream.lastError, data.stream.detectorError].filter(Boolean);
+        const errBox = document.getElementById("streamErrorBox");
+        if (errs.length) {
+          errBox.style.display = "block";
+          errBox.textContent = errs.join(" | ");
+        } else {
+          errBox.style.display = "none";
+        }
+      } catch (_) {}
+    }
+
+    async function streamAction(action) {
+      await fetch(`/api/stream/${action}`, { method: "POST" });
+      if (action === "start" || action === "restart") setTimeout(reloadMjpeg, 800);
+      setTimeout(refreshStatus, 500);
+    }
+
+    async function manualReset() {
+      if (!confirm("Reset semua counter ke 0?")) return;
+      await fetch("/api/counter/reset", { method: "POST" });
+      pushFeed("Counter di-reset manual ke 0");
+    }
+
+    async function loadConfig() {
+      const res = await fetch("/api/config");
+      const cfg = await res.json();
+      document.getElementById("cameraName").value = cfg.cameraName || "";
+      document.getElementById("onvifHost").value = cfg.onvifHost || "192.168.1.15";
+      document.getElementById("onvifPort").value = cfg.onvifPort || "";
+      document.getElementById("onvifUser").value = cfg.onvifUser || "";
+      document.getElementById("onvifPass").value = cfg.onvifPass || "";
+      document.getElementById("rtspUrl").value = cfg.rtspUrl || "";
+      document.getElementById("streamFps").value = cfg.streamFps || 15;
+      document.getElementById("detectFps").value = cfg.detectFps || 4;
+      document.getElementById("lineOrientation").value = cfg.lineOrientation || "horizontal";
+      const pos = cfg.linePosition ?? 0.5;
+      document.getElementById("linePosition").value = pos;
+      document.getElementById("linePosVal").textContent = `${Math.round(pos * 100)}%`;
+      document.getElementById("arah1Label").value = cfg.arah1Label || "Masuk";
+      document.getElementById("arah2Label").value = cfg.arah2Label || "Keluar";
+      document.getElementById("confThreshold").value = cfg.confThreshold ?? 0.4;
+      document.getElementById("streamEnabled").checked = Boolean(cfg.streamEnabled);
+      document.getElementById("detectorEnabled").checked = cfg.detectorEnabled !== false;
+    }
+
+    async function saveSettings(e) {
+      e.preventDefault();
+      const msgBox = document.getElementById("settingsMsg");
+      msgBox.innerHTML = `<div class="alert alert-info">Menyimpan pengaturan...</div>`;
+      const payload = {
+        cameraName: document.getElementById("cameraName").value,
+        onvifHost: document.getElementById("onvifHost").value,
+        onvifPort: document.getElementById("onvifPort").value,
+        onvifUser: document.getElementById("onvifUser").value,
+        onvifPass: document.getElementById("onvifPass").value,
+        rtspUrl: document.getElementById("rtspUrl").value,
+        streamFps: Number(document.getElementById("streamFps").value),
+        detectFps: Number(document.getElementById("detectFps").value),
+        lineOrientation: document.getElementById("lineOrientation").value,
+        linePosition: Number(document.getElementById("linePosition").value),
+        arah1Label: document.getElementById("arah1Label").value,
+        arah2Label: document.getElementById("arah2Label").value,
+        confThreshold: Number(document.getElementById("confThreshold").value),
+        streamEnabled: document.getElementById("streamEnabled").checked,
+        detectorEnabled: document.getElementById("detectorEnabled").checked
+      };
+      const res = await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (data.ok) {
+        msgBox.innerHTML = `<div class="alert alert-success">Pengaturan tersimpan &amp; stream dimulai ulang.</div>`;
+        setTimeout(reloadMjpeg, 800);
+        refreshStatus();
+      } else {
+        msgBox.innerHTML = `<div class="alert alert-error">Gagal menyimpan: ${data.error}</div>`;
+      }
+    }
+
+    async function testRtsp() {
+      const msgBox = document.getElementById("settingsMsg");
+      const rtspUrl = document.getElementById("rtspUrl").value;
+      msgBox.innerHTML = `<div class="alert alert-info">Menguji koneksi RTSP...</div>`;
+      const res = await fetch("/api/test-rtsp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rtspUrl })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        const info = (data.streams || [])
+          .map((s) => `${s.codec_type}: ${s.codec_name}${s.width ? ` (${s.width}x${s.height})` : ""}`)
+          .join(", ");
+        msgBox.innerHTML = `<div class="alert alert-success">Koneksi RTSP berhasil! ${info || "OK"}</div>`;
+      } else {
+        msgBox.innerHTML = `<div class="alert alert-error">Gagal terhubung: ${data.error}</div>`;
+      }
+    }
+
+    function selectOnvifProfile(url) {
+      if (url) document.getElementById("rtspUrl").value = url;
+    }
+
+    async function probeOnvif() {
+      const msgBox = document.getElementById("settingsMsg");
+      const host = document.getElementById("onvifHost").value.trim();
+      const port = document.getElementById("onvifPort").value.trim();
+      const username = document.getElementById("onvifUser").value.trim();
+      const password = document.getElementById("onvifPass").value;
+      msgBox.innerHTML = `<div class="alert alert-info">Menghubungi ONVIF ${host || "kamera"}...</div>`;
+      const res = await fetch("/api/onvif/probe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ host, port, username, password })
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        msgBox.innerHTML = `<div class="alert alert-error">ONVIF gagal: ${data.error}</div>`;
+        return;
+      }
+      document.getElementById("onvifPort").value = data.port || "";
+      const wrap = document.getElementById("onvifProfilesWrap");
+      const sel = document.getElementById("onvifProfileSelect");
+      sel.innerHTML = "";
+      (data.streams || []).forEach((s, idx) => {
+        const opt = document.createElement("option");
+        opt.value = s.rtspUrl;
+        opt.textContent = `${s.name}${s.resolution ? ` (${s.resolution})` : ""}${s.encoding ? ` [${s.encoding}]` : ""}`;
+        if (idx === 0) opt.selected = true;
+        sel.appendChild(opt);
+      });
+      wrap.style.display = (data.streams && data.streams.length) ? "block" : "none";
+      if (data.streams && data.streams[0]) {
+        document.getElementById("rtspUrl").value = data.streams[0].rtspUrl;
+      }
+      msgBox.innerHTML = `<div class="alert alert-success">ONVIF ditemukan di ${data.host}:${data.port} (${data.streams.length} profile). Klik "Simpan & Terapkan" untuk mulai streaming.</div>`;
+    }
+
+    async function discoverOnvif() {
+      const msgBox = document.getElementById("settingsMsg");
+      msgBox.innerHTML = `<div class="alert alert-info">Memindai perangkat ONVIF di jaringan...</div>`;
+      const res = await fetch("/api/onvif/discover");
+      const data = await res.json();
+      if (data.ok && data.devices && data.devices.length > 0) {
+        const first = data.devices[0];
+        document.getElementById("onvifHost").value = first.host;
+        document.getElementById("onvifPort").value = first.port || "";
+        const list = data.devices.map((d) => `${d.host}:${d.port}`).join(", ");
+        msgBox.innerHTML = `<div class="alert alert-success">Ditemukan perangkat ONVIF: ${list}. Klik "Ambil RTSP dari ONVIF".</div>`;
+      } else {
+        msgBox.innerHTML = `<div class="alert alert-error">Tidak ada perangkat ONVIF merespons broadcast LAN. Isi IP ONVIF secara manual (mis. 192.168.1.15).</div>`;
+      }
+    }
+
+    loadConfig();
+    refreshStatus();
+    setInterval(refreshStatus, 3000);
+    window.addEventListener("resize", drawOverlay);
+  </script>
+</body>
+</html>
