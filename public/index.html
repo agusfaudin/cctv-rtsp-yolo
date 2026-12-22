@@ -38,18 +38,23 @@
     /* Top Command Bar */
     .topbar {
       display: flex;
-      flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
-      gap: 14px;
-      padding: 14px 18px;
+      gap: 16px;
+      padding: 12px 18px;
       background: var(--bg-surface);
       backdrop-filter: blur(14px);
       border: 1px solid var(--border);
       border-radius: var(--radius);
       margin-bottom: 18px;
     }
-    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+      flex: 1 1 auto;
+    }
     .brand-icon {
       width: 40px; height: 40px;
       border-radius: 10px;
@@ -58,18 +63,34 @@
       box-shadow: 0 4px 16px rgba(37, 99, 235, 0.35);
       flex-shrink: 0;
     }
+    .brand-text {
+      min-width: 0;
+      flex: 1 1 auto;
+    }
     .brand-text h1 {
-      font-size: 1.08rem;
+      font-size: 1.05rem;
       font-weight: 650;
       letter-spacing: -0.01em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .brand-text p {
+      font-size: 0.76rem;
+      color: var(--text-dim);
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .status-pills {
       display: flex;
+      flex-wrap: nowrap;
       align-items: center;
       gap: 8px;
-      flex-wrap: wrap;
+      flex-shrink: 0;
     }
-    .brand-text p { font-size: 0.78rem; color: var(--text-dim); margin-top: 2px; }
-
-    .status-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     .pill {
       display: inline-flex;
       align-items: center;
@@ -82,6 +103,12 @@
       border: 1px solid var(--border);
       color: var(--text-dim);
       font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    @media (max-width: 1080px) {
+      .topbar { flex-wrap: wrap; }
+      .status-pills { flex-wrap: wrap; }
     }
     .dot {
       width: 7px; height: 7px; border-radius: 50%;
@@ -764,14 +791,32 @@
       }
     }
 
+    function updateAiPerfPill(fps, inferMs, inputSize) {
+      const pill = document.getElementById("aiPerfPill");
+      const val = document.getElementById("aiPerfVal");
+      if (typeof fps === "number" && fps > 0) {
+        const sz = inputSize ? ` (${inputSize})` : "";
+        val.textContent = `${fps.toFixed(1)} FPS • ${Math.round(inferMs || 0)} ms${sz}`;
+        if (fps >= 4) {
+          pill.className = "pill running";
+        } else if (fps >= 1.5) {
+          pill.className = "pill loading";
+        } else {
+          pill.className = "pill error";
+        }
+      } else {
+        pill.className = "pill";
+        val.textContent = inputSize ? `Model ${inputSize}` : "AI Speed: -";
+      }
+    }
+
     const evtSource = new EventSource("/api/events");
     evtSource.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
         if (msg.counts) updateCountsUI(msg.counts);
         if (typeof msg.detectFpsActual === "number" && msg.detectFpsActual > 0) {
-          document.getElementById("aiPerfVal").textContent =
-            `${msg.detectFpsActual.toFixed(1)} FPS • ${Math.round(msg.inferMs || 0)} ms`;
+          updateAiPerfPill(msg.detectFpsActual, msg.inferMs, "");
         }
         if (msg.boxes) {
           latestBoxes = msg.boxes;
@@ -792,21 +837,16 @@
         const data = await res.json();
 
         document.getElementById("camTitle").textContent = data.cameraName || "Kamera Utama";
-        document.getElementById("rtspSubtitle").textContent = data.rtspConfigured
+        const rtspSubEl = document.getElementById("rtspSubtitle");
+        const rtspSubText = data.rtspConfigured
           ? `${data.rtspMasked} • Zero Storage Mode`
           : "RTSP belum dikonfigurasi • Zero Storage Mode";
+        rtspSubEl.textContent = rtspSubText;
+        rtspSubEl.title = rtspSubText;
 
         setPill("streamPill", "Stream", data.stream.status);
         setPill("aiPill", "AI", data.stream.detectorStatus);
-        const aiPerfEl = document.getElementById("aiPerfVal");
-        if (data.stream.detectFpsActual > 0) {
-          const sz = data.stream.detectorInputSize ? ` (${data.stream.detectorInputSize})` : "";
-          aiPerfEl.textContent = `${data.stream.detectFpsActual.toFixed(1)} FPS • ${Math.round(data.stream.inferMs || 0)} ms${sz}`;
-        } else {
-          aiPerfEl.textContent = data.stream.detectorInputSize
-            ? `Model ${data.stream.detectorInputSize}`
-            : "AI Speed: -";
-        }
+        updateAiPerfPill(data.stream.detectFpsActual, data.stream.inferMs, data.stream.detectorInputSize);
 
         const hudDot = document.getElementById("hudDot");
         hudDot.style.background = data.stream.status === "running" ? "#10b981" : "#94a3b8";
