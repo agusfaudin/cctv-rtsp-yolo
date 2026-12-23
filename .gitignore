@@ -8,3 +8,5 @@ data/history.db*
 data/history.json*
 bin/
 *.log
+.env
+.env.*

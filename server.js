@@ -21,7 +21,7 @@ const GO2RTC_LOCAL_BIN = path.join(BASE_DIR, "bin", "go2rtc");
 const GO2RTC_CONFIG_PATH = path.join(DATA_DIR, "go2rtc.yaml");
 const GO2RTC_API_HOST = "127.0.0.1";
 const GO2RTC_API_PORT = 1984;
-const GO2RTC_RTSP_PORT = 8554;
+const GO2RTC_RTSP_PORT = Number(process.env.GO2RTC_RTSP_PORT) || 8555;
 const GO2RTC_STREAM_NAME = "cctv";
 
 function resolveModelPath(preferred = "auto") {

@@ -319,7 +319,7 @@ def capture_person_face_b64(frame, x_n, y_n, w_n, h_n, face_cascade):
     return f"data:image/jpeg;base64,{b64}", crop_type
 
 
-def process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, orientation, line_pos, fps_state, face_cascade=None, ignore_bottom_ratio=0.0):
+def process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, orientation, line_pos, fps_state, face_cascade=None, ignore_bottom_ratio=0.0, face_capture_enabled=False):
     t0 = time.monotonic()
     orig_h, orig_w = frame.shape[:2]
     img, ratio, pad_x, pad_y = letterbox(frame, (in_h, in_w))
@@ -428,7 +428,7 @@ def process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, 
             if direction is not None:
                 tracker.counted.add(oid)
                 ev = {"label": label, "direction": direction}
-                if label == "orang" and face_cascade is not None:
+                if label == "orang" and face_capture_enabled:
                     snap, crop_type = capture_person_face_b64(frame, x_n, y_n, w_n, h_n, face_cascade)
                     if snap:
                         ev["snapshot"] = snap
@@ -561,7 +561,7 @@ def run():
                 continue
 
             last_full_infer = now
-            process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, orientation, line_pos, fps_state, face_cascade, ignore_bottom_ratio)
+            process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, orientation, line_pos, fps_state, face_cascade, ignore_bottom_ratio, face_capture_enabled)
         return
 
     os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|stimeout;10000000"
@@ -589,7 +589,7 @@ def run():
             time.sleep(0.02)
             continue
         last_infer_at = now
-        process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, orientation, line_pos, fps_state, face_cascade, ignore_bottom_ratio)
+        process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, orientation, line_pos, fps_state, face_cascade, ignore_bottom_ratio, face_capture_enabled)
 
     cap.release()
 
