@@ -193,7 +193,7 @@ function getWibTimeString(date = new Date()) {
 const historyStore = createHistoryStore(DATA_DIR);
 console.log(`History store initialized (${historyStore.backend}: ${historyStore.filePath})`);
 
-const MAX_RECENT_PEOPLE = 10;
+const MAX_RECENT_PEOPLE = 18;
 const todayInit = getWibDateString();
 const savedToday = historyStore.getDay(todayInit);
 const counts = {
@@ -498,9 +498,11 @@ function startFfmpeg() {
     : config.rtspUrl.trim();
   const targetDetectFps = Math.min(10, Math.max(1, Number(config.detectFps) || 4));
   const fps = usingGo2rtc
-    ? Math.max(2, Math.min(6, targetDetectFps))
+    ? Math.max(2, Math.min(4, targetDetectFps))
     : Math.min(25, Math.max(5, Number(config.streamFps) || 12));
-  const jpegQ = usingGo2rtc ? "8" : "9";
+  const jpegQ = usingGo2rtc ? "5" : "4";
+  const maxScaleW = usingGo2rtc ? 960 : 1280;
+  const scaleFlags = usingGo2rtc ? "fast_bilinear" : "bilinear";
 
   const args = [
     "-hide_banner",
@@ -517,7 +519,7 @@ function startFfmpeg() {
     "-threads", "1",
     "-i", inputUrl,
     "-an",
-    "-vf", `fps=${fps},scale='min(640,iw)':-2:flags=fast_bilinear`,
+    "-vf", `fps=${fps},scale='min(${maxScaleW},iw)':-2:flags=${scaleFlags}`,
     "-f", "image2pipe",
     "-vcodec", "mjpeg",
     "-q:v", jpegQ,

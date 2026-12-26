@@ -258,7 +258,7 @@ def load_face_cascade():
 
 def capture_person_face_b64(frame, x_n, y_n, w_n, h_n, face_cascade):
     """
-    Capture face crop (with upper-head fallback) as a tiny JPEG data URI in memory.
+    Capture clear face/upper-body crop as a JPEG data URI in memory.
     Only invoked when an 'orang' crosses the counting line (negligible CPU cost).
     Returns (data_uri_or_None, crop_type).
     """
@@ -269,37 +269,46 @@ def capture_person_face_b64(frame, x_n, y_n, w_n, h_n, face_cascade):
     ph = max(1, int(h_n * orig_h))
     x2 = min(orig_w, px + pw)
     y2 = min(orig_h, py + ph)
-    if x2 - px < 16 or y2 - py < 16:
+    bw = x2 - px
+    bh = y2 - py
+    if bw < 16 or bh < 16:
         return None, ""
 
-    # Focus on upper 48% of the person bbox (head & shoulder zone)
-    head_y2 = min(y2, py + max(24, int((y2 - py) * 0.48)))
-    head_crop = frame[py:head_y2, px:x2]
-    if head_crop.size == 0:
+    # Include slight margin around upper body (head, shoulders, chest) for better recognition
+    pad_side = int(bw * 0.10)
+    pad_top = int(bh * 0.06)
+    ux1 = max(0, px - pad_side)
+    ux2 = min(orig_w, x2 + pad_side)
+    uy1 = max(0, py - pad_top)
+    uy2 = min(orig_h, py + max(32, int(bh * 0.58)))
+    upper_crop = frame[uy1:uy2, ux1:ux2]
+    if upper_crop.size == 0:
         return None, ""
 
-    chosen = head_crop
+    chosen = upper_crop
     crop_type = "head"
 
     if face_cascade is not None:
         try:
-            gray = cv2.cvtColor(head_crop, cv2.COLOR_BGR2GRAY)
+            # Search face in the top 65% of the upper-body crop
+            head_search_h = max(24, int(upper_crop.shape[0] * 0.65))
+            gray = cv2.cvtColor(upper_crop[:head_search_h, :], cv2.COLOR_BGR2GRAY)
             faces = face_cascade.detectMultiScale(
                 gray,
-                scaleFactor=1.15,
-                minNeighbors=4,
-                minSize=(18, 18),
+                scaleFactor=1.12,
+                minNeighbors=5,
+                minSize=(22, 22),
             )
             if len(faces) > 0:
-                # Pick largest detected face
                 fx, fy, fw, fh = max(faces, key=lambda b: b[2] * b[3])
-                pad_x = int(fw * 0.30)
-                pad_y = int(fh * 0.35)
+                pad_x = int(fw * 0.55)
+                pad_y_top = int(fh * 0.45)
+                pad_y_bot = int(fh * 0.75)
                 cx1 = max(0, fx - pad_x)
-                cy1 = max(0, fy - pad_y)
-                cx2 = min(head_crop.shape[1], fx + fw + pad_x)
-                cy2 = min(head_crop.shape[0], fy + fh + pad_y)
-                face_roi = head_crop[cy1:cy2, cx1:cx2]
+                cy1 = max(0, fy - pad_y_top)
+                cx2 = min(upper_crop.shape[1], fx + fw + pad_x)
+                cy2 = min(upper_crop.shape[0], fy + fh + pad_y_bot)
+                face_roi = upper_crop[cy1:cy2, cx1:cx2]
                 if face_roi.size > 0:
                     chosen = face_roi
                     crop_type = "face"
@@ -307,12 +316,51 @@ def capture_person_face_b64(frame, x_n, y_n, w_n, h_n, face_cascade):
             pass
 
     ch, cw = chosen.shape[:2]
-    max_side = 112
-    scale = min(1.0, max_side / max(ch, cw))
-    if scale < 1.0:
-        chosen = cv2.resize(chosen, (max(1, int(cw * scale)), max(1, int(ch * scale))), interpolation=cv2.INTER_AREA)
+    longest = max(ch, cw)
+    max_side = 480
+    min_side = 240
+    if longest > max_side:
+        scale = max_side / longest
+        chosen = cv2.resize(
+            chosen,
+            (max(1, int(cw * scale)), max(1, int(ch * scale))),
+            interpolation=cv2.INTER_AREA,
+        )
+    elif longest < min_side:
+        scale = min(3.5, min_side / longest)
+        chosen = cv2.resize(
+            chosen,
+            (max(1, int(cw * scale)), max(1, int(ch * scale))),
+            interpolation=cv2.INTER_LANCZOS4,
+        )
 
-    ok, buf = cv2.imencode(".jpg", chosen, [int(cv2.IMWRITE_JPEG_QUALITY), 72])
+    # Edge-preserving denoise to reduce CCTV sensor noise & JPEG blockiness before sharpening
+    try:
+        chosen = cv2.bilateralFilter(chosen, d=5, sigmaColor=24, sigmaSpace=24)
+    except Exception:
+        pass
+
+    # Boost contrast gently only on dark/low-contrast CCTV crops
+    try:
+        lab = cv2.cvtColor(chosen, cv2.COLOR_BGR2LAB)
+        l_chan, a_chan, b_chan = cv2.split(lab)
+        mean_l = float(np.mean(l_chan))
+        std_l = float(np.std(l_chan))
+        if mean_l < 115.0 or std_l < 42.0:
+            clahe = cv2.createCLAHE(clipLimit=1.6, tileGridSize=(4, 4))
+            l_chan = clahe.apply(l_chan)
+            chosen = cv2.cvtColor(cv2.merge((l_chan, a_chan, b_chan)), cv2.COLOR_LAB2BGR)
+    except Exception:
+        pass
+
+    # Light unsharp mask to crisp up facial/clothing edges
+    try:
+        blurred = cv2.GaussianBlur(chosen, (0, 0), sigmaX=0.9)
+        chosen = cv2.addWeighted(chosen, 1.42, blurred, -0.42, 0)
+    except Exception:
+        pass
+
+    ok, buf = cv2.imencode(".jpg", chosen, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
     if not ok:
         return None, ""
     b64 = base64.b64encode(buf.tobytes()).decode("ascii")
@@ -521,7 +569,7 @@ def run():
     fps_state = {"last_ts": 0.0, "ema_fps": 0.0}
     prev_small_gray = None
     last_full_infer = 0.0
-    heartbeat_sec = 2.5
+    heartbeat_sec = 5.0
 
     if input_mode == "stdin":
         emit({"type": "ready", "inputSize": [in_w, in_h], "mode": "stdin", "model": os.path.basename(model_path)})
