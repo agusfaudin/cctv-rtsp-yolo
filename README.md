@@ -1,112 +1,91 @@
-# CCTV RTSP YOLO Counter
+# CCTV RTSP YOLO Counter (Branch: `riscv64`)
 
-Sistem monitoring kamera CCTV **RTSP / ONVIF** ringan dengan **AI Counter 2 arah** (orang, mobil, motor) menggunakan **Node.js**, **FFmpeg**, dan **YOLOv8n (ONNX Runtime)**. Dirancang agar hemat resource di **Orange Pi Zero 3** maupun server Linux biasa (*zero storage mode*).
+Sistem monitoring kamera CCTV **RTSP / ONVIF** ringan dengan **AI Counter 2 arah** (orang, mobil, motor) menggunakan **Node.js**, **FFmpeg**, **`go2rtc` (H.264 passthrough)**, dan **YOLOv8n (ONNX Runtime)**.
+
+> **Branch ini khusus arsitektur `riscv64` (Orange Pi RV2 / SoC SpacemiT Ky X1).**
+> Untuk **ARM (Orange Pi Zero 3) / x86_64**, gunakan branch **`main`**.
 
 ## Fitur Utama
-- **Live Monitoring RTSP** via MJPEG stream latensi rendah (tanpa menyimpan rekaman video).
+- **Live Monitoring `LIVE • H264`** via `go2rtc` pass-through (latensi rendah, CPU ~1–3%).
 - **Auto-Discovery & Probe ONVIF** untuk menemukan IP kamera dan mengambil URL RTSP secara otomatis.
-- **AI Object Counting 2 Arah** (`orang`, `mobil`, `motor`) dengan garis hitung horizontal/vertikal yang bisa diatur dari dashboard.
-- **SmartTracker**:
-  - Koordinat ternormalisasi (`0..1`) dan pelacakan berbasis waktu.
-  - Prediksi posisi kecepatan konstan (EMA velocity) + pencocokan **IoU & jarak** agar motor/kendaraan cepat tetap satu ID saat melintasi garis.
-  - Stabilisasi kelas **`orang` ↔ `motor`** agar pengendara motor tidak memutus ID atau salah hitung.
-  - Threshold deteksi lebih sensitif untuk kelas `motor` (membantu saat *motion blur* / malam hari).
-- **Telemetri Real-Time** di dashboard: FPS deteksi AI aktual, latensi inferensi (`ms`), ukuran input model, penggunaan CPU, dan RAM.
-- **Auto-Reset Harian** counter pada pukul `00:00 WIB` (in-memory, tanpa database).
+- **AI Object Counting 2 Arah** (`orang`, `mobil`, `motor`) dengan garis hitung horizontal/vertikal.
+- **Akselerasi `SpaceMITExecutionProvider` (Ky X1)** melalui `spacemit_ort` (1,7× lebih cepat dari CPU standar) + fallback `OpenCVDNNWrapper`.
+- **Capture Wajah / Area Kepala Tajam (`1280×720`, `q=3`)** yang sinkron realtime dengan deteksi.
+- **Proxy / Cloudflare Tunnel Friendly** dengan header `X-Accel-Buffering: no` pada MJPEG dan SSE `/api/events`.
+- **SmartTracker**, telemetri FPS/latensi/CPU/RAM realtime, dan auto-reset harian `00:00 WIB`.
 
-## Struktur Proyek
-```text
-.
-├── server.js             # HTTP server, FFmpeg MJPEG pipe, SSE, API ONVIF & config
-├── onvif.js              # Utility discovery & probe ONVIF
-├── detector.py           # Inferensi YOLOv8 ONNX + SmartTracker + line crossing
-├── public/index.html     # Dashboard web (Live Monitoring & Pengaturan)
-├── models/yolov8n.onnx   # Model YOLOv8n ONNX (640x640)
-├── data/config.json      # Konfigurasi lokal (diabaikan git / .gitignore)
-└── ecosystem.config.cjs  # Konfigurasi PM2
+## Benchmark Orange Pi RV2 (Ky X1, 8-Core)
+- `yolov8n_320.onnx` (`320×320`, `SpaceMITExecutionProvider`, `ORT_THREADS=4`): **`~268 ms` (`3.72 FPS`)**
+- `yolov8n.onnx` (`640×640`, `SpaceMITExecutionProvider`): `~1171 ms` (`0.85 FPS`)
+- `ffmpeg` (`channel0` lokal `go2rtc`, `scale=1280`, `q=3`, `fps=3`, `-threads 4`): **`1.48×` realtime**
+
+## Prasyarat (Ubuntu 24.04 `riscv64`)
+```bash
+sudo apt update
+sudo apt install -y --no-install-recommends nodejs npm ffmpeg python3-venv python3-opencv python3-numpy
 ```
 
-## Prasyarat
-- **Node.js** >= 18
-- **FFmpeg** & **FFprobe**
-- **Python 3** (di dalam virtual environment `.venv`) dengan paket:
-  - `onnxruntime`
-  - `opencv-python-headless` (atau `opencv-python`)
-  - `numpy`
-
-## Instalasi
+## Instalasi (`riscv64` / Orange Pi RV2)
 
 ```bash
-git clone https://github.com/agusfaudin/cctv-rtsp-yolo.git
-cd cctv-rtsp-yolo
+git clone -b riscv64 https://github.com/agusfaudin/cctv-rtsp-yolo.git "/DATA/AppData/CCTV yolo"
+cd "/DATA/AppData/CCTV yolo"
 
-# Buat Python virtual environment dan install dependensi detector
-python3 -m venv .venv
-source .venv/bin/activate
-pip install --upgrade pip
-pip install onnxruntime opencv-python-headless numpy
-deactivate
+# 1. Buat venv dengan system-site-packages (pakai OpenCV & NumPy riscv64 dari apt)
+python3 -m venv --system-site-packages .venv
+
+# 2. Pasang ONNX Runtime + SpaceMITExecutionProvider resmi dari SpacemiT PyPI (Python 3.12 riscv64)
+.venv/bin/pip install --no-deps "https://git.spacemit.com/api/v4/projects/33/packages/pypi/files/7d4441d720dec125636889c6b281f14e37b78a89c8e9913a3bb6f9b07301412c/onnxruntime-1.20.2+spacemit-cp312-cp312-linux_riscv64.whl"
+.venv/bin/pip install --no-deps "https://git.spacemit.com/api/v4/projects/33/packages/pypi/files/7d53b358eff06605459fb22043951eb8fb7de36c8d52a8d2811228f678cea152/spacemit_ort-1.2.4-cp312-cp312-linux_riscv64.whl"
+.venv/bin/pip install packaging flatbuffers protobuf
+
+# 3. Pasang go2rtc binary resmi linux_riscv64 untuk LIVE H.264
+mkdir -p bin
+curl -fL "https://github.com/AlexxIT/go2rtc/releases/download/v1.11.0/go2rtc_linux_riscv64.tar.gz" -o /tmp/go2rtc.tar.gz
+tar -xzf /tmp/go2rtc.tar.gz -C bin
+mv bin/go2rtc_linux_riscv64 bin/go2rtc
+chmod +x bin/go2rtc
+rm -f /tmp/go2rtc.tar.gz
 ```
 
-Pastikan `ffmpeg` dan `ffprobe` terpasang:
+## Menjalankan dengan `systemd`
+Buat `/etc/systemd/system/cctv-yolo.service`:
+```ini
+[Unit]
+Description=CCTV RTSP YOLO Counter
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/DATA/AppData/CCTV yolo
+Environment=NODE_ENV=production
+Environment=PORT=3456
+Environment=ORT_THREADS=4
+Environment=MOTION_GATE=0
+ExecStart=/usr/bin/node server.js
+Restart=always
+RestartSec=5
+MemoryMax=450M
+
+[Install]
+WantedBy=multi-user.target
+```
+Aktifkan service:
 ```bash
-sudo apt update && sudo apt install -y ffmpeg
+sudo systemctl daemon-reload
+sudo systemctl enable --now cctv-yolo.service
 ```
 
-## Menjalankan Aplikasi
-
-### Langsung dengan Node.js
-```bash
-npm start
-```
-
-### Dengan PM2 (disarankan untuk produksi / Orange Pi Zero 3)
-Sesuaikan `cwd` di `ecosystem.config.cjs` dengan lokasi folder proyek Anda, lalu jalankan:
-```bash
-pm2 start ecosystem.config.cjs
-pm2 save
-```
+- `ORT_THREADS=4`: titik paling optimal pada chip 8-core Ky X1 (menyisakan 4 core untuk `ffmpeg` & `node`).
+- `MOTION_GATE=0`: deteksi kontinu tanpa menghapus bounding box saat objek berhenti bergerak sebentar.
 
 Akses dashboard melalui browser:
 ```text
 http://<IP-PERANGKAT>:3456
 ```
 
-## Pengaturan yang Disarankan (Khusus Motor Cepat / Malam Hari)
-Buka tab **Pengaturan** di dashboard:
-- **FPS Live Stream (`streamFps`)**: samakan dengan FPS asli kamera (mis. `20`). Server tidak akan melakukan *upscale* resolusi di atas lebar `640px` agar hemat CPU.
-- **Target FPS Deteksi AI (`detectFps`)**: `8`–`15` (kecepatan aktual akan otomatis menyesuaikan kemampuan CPU, dan tampil di indikator header).
-- **Sensitivitas AI (`confThreshold`)**: `0.30` – `0.45` (hindari `0.70+` agar motor yang bergerak cepat / malam hari tidak terlewat).
-- **Orientasi & Posisi Garis**: sesuaikan dengan arah jalan (`horizontal` atau `vertical`, posisi `0.1`–`0.9`).
-
-## Optimasi Orange Pi Zero 3 (`go2rtc` H.264 Passthrough + Model `320×320`)
-
-Agar **live streaming mulus ~20 FPS** (CPU ~3–5%) sekaligus **deteksi AI ~4× lebih cepat**, aktifkan keduanya:
-
-### 1. Pasang `go2rtc` (1 perintah)
-```bash
-chmod +x scripts/install_go2rtc.sh scripts/export_yolov8n_320.sh
-./scripts/install_go2rtc.sh
-```
-`server.js` akan **otomatis** menjalankan `go2rtc` di `127.0.0.1` (terproteksi login lewat proxy WebSocket port `3456`) dan memutar video **H.264 passthrough (MSE)** tanpa re-encode MJPEG. Jika `go2rtc` belum terpasang, aplikasi otomatis fallback ke mode MJPEG.
-
-### 2. Gunakan Model `models/yolov8n_320.onnx` (~4× lebih ringan)
-Jalankan di **PC/laptop** (lebih cepat daripada di Orange Pi):
-```bash
-pip install ultralytics onnx onnxslim
-yolo export model=yolov8n.pt format=onnx imgsz=320 simplify=True
-scp yolov8n.onnx user@<IP-ORANGE-PI>:"/home/agusfaudin/cctv-monitor/models/yolov8n_320.onnx"
-```
-(Atau jalankan `./scripts/export_yolov8n_320.sh` di mesin yang sudah terpasang `ultralytics`.)
-
-### 3. Restart di Orange Pi Zero 3
-```bash
-git pull origin main
-pm2 restart cctv-monitor
-```
-`server.js` akan otomatis memprioritaskan `models/yolov8n_320.onnx` dan menampilkan badge **`LIVE • H264`** di dashboard.
-
 ## Keamanan
-File `data/config.json`, `data/go2rtc.yaml` (yang menyimpan URL RTSP dan kredensial kamera), serta folder `bin/` sudah dimasukkan ke `.gitignore` agar tidak ikut ter-upload ke repository.
+File `data/config.json`, `data/go2rtc.yaml`, serta folder `bin/` sudah dimasukkan ke `.gitignore` agar tidak ikut ter-upload ke repository.
 - Login dashboard default: `admin` / `admin123` (ubah di menu **Pengaturan → Akun Login Dashboard** atau env `AUTH_USER` / `AUTH_PASS`).
 - Auto-logout aktif setelah **6 jam** tanpa aktivitas pengguna.
