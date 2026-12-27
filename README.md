@@ -110,3 +110,14 @@ pm2 restart cctv-monitor
 File `data/config.json`, `data/go2rtc.yaml` (yang menyimpan URL RTSP dan kredensial kamera), serta folder `bin/` sudah dimasukkan ke `.gitignore` agar tidak ikut ter-upload ke repository.
 - Login dashboard default: `admin` / `admin123` (ubah di menu **Pengaturan → Akun Login Dashboard** atau env `AUTH_USER` / `AUTH_PASS`).
 - Auto-logout aktif setelah **6 jam** tanpa aktivitas pengguna.
+
+## Pembaruan Terbaru (`main` — ARM / x86)
+- **Capture wajah lebih tajam:** mode `go2rtc` memakai `maxScaleW=1280` dan `q=3` dengan `fps=3` agar foto crop kepala/wajah lebih jelas namun tetap sinkron.
+- **Auto-scaled `ffmpeg -threads`:** otomatis menggunakan `2` thread untuk perangkat ≤4 core (mis. Orange Pi Zero 3) dan `4` thread untuk perangkat >4 core.
+- **Anti-buffering Reverse Proxy / Cloudflare Tunnel:** menambahkan header `X-Accel-Buffering: no` pada endpoint MJPEG dan SSE (`/api/events`).
+
+## Branch Khusus `riscv64` (Orange Pi RV2)
+Untuk perangkat **RISC-V 64-bit / Orange Pi RV2 (SpacemiT Ky X1)** dengan akselerasi `SpaceMITExecutionProvider`, gunakan branch **`riscv64`**:
+```bash
+git clone -b riscv64 https://github.com/agusfaudin/cctv-rtsp-yolo.git
+```
