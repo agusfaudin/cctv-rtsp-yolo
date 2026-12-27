@@ -498,10 +498,10 @@ function startFfmpeg() {
     : config.rtspUrl.trim();
   const targetDetectFps = Math.min(10, Math.max(1, Number(config.detectFps) || 4));
   const fps = usingGo2rtc
-    ? Math.max(2, Math.min(4, targetDetectFps))
+    ? Math.max(2, Math.min(3, targetDetectFps))
     : Math.min(25, Math.max(5, Number(config.streamFps) || 12));
-  const jpegQ = usingGo2rtc ? "5" : "4";
-  const maxScaleW = usingGo2rtc ? 960 : 1280;
+  const jpegQ = usingGo2rtc ? "3" : "4";
+  const maxScaleW = 1280;
   const scaleFlags = usingGo2rtc ? "fast_bilinear" : "bilinear";
 
   const args = [
@@ -516,7 +516,7 @@ function startFfmpeg() {
     "-flags", "low_delay",
     "-max_delay", "0",
     "-reorder_queue_size", "0",
-    "-threads", "1",
+    "-threads", "4",
     "-i", inputUrl,
     "-an",
     "-vf", `fps=${fps},scale='min(${maxScaleW},iw)':-2:flags=${scaleFlags}`,
@@ -904,7 +904,8 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, {
         "Content-Type": "multipart/x-mixed-replace; boundary=frame",
         "Cache-Control": "no-cache, no-store, must-revalidate",
-        "Connection": "keep-alive"
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no"
       });
       mjpegClients.add(res);
       req.on("close", () => mjpegClients.delete(res));
@@ -917,7 +918,8 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, {
         "Content-Type": "text/event-stream; charset=utf-8",
         "Cache-Control": "no-cache",
-        "Connection": "keep-alive"
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no"
       });
       res.write(`data: ${JSON.stringify({ type: "init", counts, boxes: latestBoxes, recentPeople })}\n\n`);
       sseClients.add(res);

@@ -7,7 +7,27 @@ import time
 import math
 import cv2
 import numpy as np
-import onnxruntime as ort
+try:
+    import onnxruntime as ort
+    try:
+        import spacemit_ort  # registers SpaceMITExecutionProvider
+    except Exception:
+        pass
+except ImportError:
+    ort = None
+
+
+class OpenCVDNNWrapper:
+    def __init__(self, model_path):
+        self.net = cv2.dnn.readNetFromONNX(model_path)
+        self.net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
+        self.net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
+
+    def run(self, _output_names, feed_dict):
+        blob = next(iter(feed_dict.values()))
+        self.net.setInput(blob)
+        return [self.net.forward()]
+
 
 cv2.setNumThreads(1)
 
@@ -541,23 +561,29 @@ def run():
         emit({"type": "error", "message": f"Model ONNX tidak ditemukan: {model_path}"})
         sys.exit(1)
 
-    sess_opts = ort.SessionOptions()
-    sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-    sess_opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-    sess_opts.intra_op_num_threads = ort_threads
-    sess_opts.inter_op_num_threads = 1
-    # Avoid busy-wait spinning that starves FFmpeg/Node on 4-core Orange Pi Zero 3
-    try:
-        sess_opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
-    except Exception:
-        pass
+    if ort is not None:
+        sess_opts = ort.SessionOptions()
+        sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        sess_opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        sess_opts.intra_op_num_threads = ort_threads
+        sess_opts.inter_op_num_threads = 1
+        # Avoid busy-wait spinning that starves FFmpeg/Node on 4-core Orange Pi Zero 3
+        try:
+            sess_opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        except Exception:
+            pass
 
-    session = ort.InferenceSession(model_path, sess_options=sess_opts, providers=["CPUExecutionProvider"])
-    input_meta = session.get_inputs()[0]
-    input_name = input_meta.name
-    shape = input_meta.shape
-    in_h = int(shape[2]) if isinstance(shape[2], int) else 320
-    in_w = int(shape[3]) if isinstance(shape[3], int) else 320
+        session = ort.InferenceSession(model_path, sess_options=sess_opts, providers=[ep for ep in ("SpaceMITExecutionProvider", "CPUExecutionProvider") if ep in ort.get_available_providers()])
+        input_meta = session.get_inputs()[0]
+        input_name = input_meta.name
+        shape = input_meta.shape
+        in_h = int(shape[2]) if isinstance(shape[2], int) else 320
+        in_w = int(shape[3]) if isinstance(shape[3], int) else 320
+    else:
+        session = OpenCVDNNWrapper(model_path)
+        input_name = "images"
+        in_h = 640
+        in_w = 640
 
     # Warmup inference so the first real motor isn't delayed by allocator init
     dummy = np.zeros((1, 3, in_h, in_w), dtype=np.float32)
