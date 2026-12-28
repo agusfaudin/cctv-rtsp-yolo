@@ -202,12 +202,14 @@ const counts = {
   arah1: {
     orang: Number(savedToday?.orang_arah1) || 0,
     mobil: Number(savedToday?.mobil_arah1) || 0,
-    motor: Number(savedToday?.motor_arah1) || 0
+    motor: Number(savedToday?.motor_arah1) || 0,
+    hewan: Number(savedToday?.hewan_arah1) || 0
   },
   arah2: {
     orang: Number(savedToday?.orang_arah2) || 0,
     mobil: Number(savedToday?.mobil_arah2) || 0,
-    motor: Number(savedToday?.motor_arah2) || 0
+    motor: Number(savedToday?.motor_arah2) || 0,
+    hewan: Number(savedToday?.hewan_arah2) || 0
   }
 };
 let recentPeople = [];
@@ -223,8 +225,8 @@ function resetCounts(reason = "auto_00_wib") {
   }
   counts.dateWib = getWibDateString();
   counts.lastResetAt = new Date().toISOString();
-  counts.arah1 = { orang: 0, mobil: 0, motor: 0 };
-  counts.arah2 = { orang: 0, mobil: 0, motor: 0 };
+  counts.arah1 = { orang: 0, mobil: 0, motor: 0, hewan: 0 };
+  counts.arah2 = { orang: 0, mobil: 0, motor: 0, hewan: 0 };
   recentPeople = [];
   try { historyStore.upsertDay(counts.dateWib, counts); } catch (_) {}
   console.log(`Counter reset (${reason}) at WIB date ${counts.dateWib} ${getWibTimeString()}`);
@@ -491,7 +493,7 @@ function startFfmpeg() {
     go2rtcProc &&
     streamState.mode === "go2rtc" &&
     streamState.go2rtcStatus === "running" &&
-    go2rtcFfmpegFailures < 1
+    go2rtcFfmpegFailures < 5
   );
   const inputUrl = usingGo2rtc
     ? `rtsp://${GO2RTC_API_HOST}:${GO2RTC_RTSP_PORT}/${GO2RTC_STREAM_NAME}?video`
@@ -502,7 +504,7 @@ function startFfmpeg() {
     : Math.min(25, Math.max(5, Number(config.streamFps) || 12));
   const jpegQ = usingGo2rtc ? "3" : "4";
   const maxScaleW = 1280;
-  const scaleFlags = usingGo2rtc ? "fast_bilinear" : "bilinear";
+  const scaleFlags = "bilinear";
 
   const args = [
     "-hide_banner",
@@ -574,7 +576,7 @@ function startFfmpeg() {
       return;
     }
     const errText = stderrBuf.trim().split("\n").slice(-2).join(" | ") || `FFmpeg exit (${code || signal})`;
-    if (usingGo2rtc && (errText.includes("400") || errText.includes("404") || errText.includes("Connection refused"))) {
+    if (usingGo2rtc && /(400 Bad Request|404 Not Found|Connection refused|Server returned [45]\d\d)/i.test(errText)) {
       go2rtcFfmpegFailures += 1;
       console.warn("go2rtc restream rejected FFmpeg, falling back to direct RTSP:", errText);
       if (config.streamEnabled && config.rtspUrl.trim()) {

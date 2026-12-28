@@ -26,10 +26,14 @@ function createHistoryStore(dataDir) {
         mobil_arah2 INTEGER NOT NULL DEFAULT 0,
         motor_arah1 INTEGER NOT NULL DEFAULT 0,
         motor_arah2 INTEGER NOT NULL DEFAULT 0,
+        hewan_arah1 INTEGER NOT NULL DEFAULT 0,
+        hewan_arah2 INTEGER NOT NULL DEFAULT 0,
         total INTEGER NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL
       );
     `);
+    try { sqliteDb.exec("ALTER TABLE daily_counts ADD COLUMN hewan_arah1 INTEGER NOT NULL DEFAULT 0"); } catch (_) {}
+    try { sqliteDb.exec("ALTER TABLE daily_counts ADD COLUMN hewan_arah2 INTEGER NOT NULL DEFAULT 0"); } catch (_) {}
     backend = "sqlite";
   } catch (_) {
     sqliteDb = null;
@@ -43,6 +47,8 @@ function createHistoryStore(dataDir) {
     const c2 = Number(counts?.arah2?.mobil) || 0;
     const m1 = Number(counts?.arah1?.motor) || 0;
     const m2 = Number(counts?.arah2?.motor) || 0;
+    const h1 = Number(counts?.arah1?.hewan) || 0;
+    const h2 = Number(counts?.arah2?.hewan) || 0;
     return {
       date_wib: dateWib,
       orang_arah1: o1,
@@ -51,7 +57,9 @@ function createHistoryStore(dataDir) {
       mobil_arah2: c2,
       motor_arah1: m1,
       motor_arah2: m2,
-      total: o1 + o2 + c1 + c2 + m1 + m2,
+      hewan_arah1: h1,
+      hewan_arah2: h2,
+      total: o1 + o2 + c1 + c2 + m1 + m2 + h1 + h2,
       updated_at: new Date().toISOString()
     };
   }
@@ -80,8 +88,9 @@ function createHistoryStore(dataDir) {
         INSERT INTO daily_counts (
           date_wib, orang_arah1, orang_arah2,
           mobil_arah1, mobil_arah2, motor_arah1, motor_arah2,
+          hewan_arah1, hewan_arah2,
           total, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(date_wib) DO UPDATE SET
           orang_arah1 = excluded.orang_arah1,
           orang_arah2 = excluded.orang_arah2,
@@ -89,6 +98,8 @@ function createHistoryStore(dataDir) {
           mobil_arah2 = excluded.mobil_arah2,
           motor_arah1 = excluded.motor_arah1,
           motor_arah2 = excluded.motor_arah2,
+          hewan_arah1 = excluded.hewan_arah1,
+          hewan_arah2 = excluded.hewan_arah2,
           total = excluded.total,
           updated_at = excluded.updated_at
       `);
@@ -100,6 +111,8 @@ function createHistoryStore(dataDir) {
         row.mobil_arah2,
         row.motor_arah1,
         row.motor_arah2,
+        row.hewan_arah1,
+        row.hewan_arah2,
         row.total,
         row.updated_at
       );

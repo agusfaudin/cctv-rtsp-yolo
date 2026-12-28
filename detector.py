@@ -31,14 +31,25 @@ class OpenCVDNNWrapper:
 
 cv2.setNumThreads(1)
 
-# COCO class IDs: 0=person, 2=car, 3=motorcycle
-TARGET_CLASS_IDS = (0, 2, 3)
+# COCO class IDs: 0=person, 2=car, 3=motorcycle, 14-23=animals (bird/bat, cat, dog, etc.)
+TARGET_CLASS_IDS = (0, 2, 3, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23)
 TARGET_CLASS_IDS_ARR = np.array(TARGET_CLASS_IDS, dtype=np.int32)
 TARGET_CLASSES = {
     0: "orang",
     2: "mobil",
     3: "motor",
+    14: "hewan",  # bird / kelelawar
+    15: "hewan",  # cat / kucing
+    16: "hewan",  # dog / anjing
+    17: "hewan",  # horse / kuda
+    18: "hewan",  # sheep / domba
+    19: "hewan",  # cow / sapi
+    20: "hewan",  # elephant
+    21: "hewan",  # bear
+    22: "hewan",  # zebra
+    23: "hewan",  # giraffe
 }
+ANIMAL_CLASS_IDS = frozenset((14, 15, 16, 17, 18, 19, 20, 21, 22, 23))
 RIDER_VEHICLE_PAIR = frozenset(("orang", "motor"))
 
 
@@ -94,7 +105,7 @@ class SmartTracker:
     def _register(self, cx, cy, label, box, now):
         oid = self.next_id
         self.next_id += 1
-        votes = {"orang": 0, "mobil": 0, "motor": 0}
+        votes = {"orang": 0, "mobil": 0, "motor": 0, "hewan": 0}
         votes[label] = 1
         self.tracks[oid] = {
             "cx": cx,
@@ -338,7 +349,7 @@ def capture_person_face_b64(frame, x_n, y_n, w_n, h_n, face_cascade):
     ch, cw = chosen.shape[:2]
     longest = max(ch, cw)
     max_side = 480
-    min_side = 240
+    min_side = 180
     if longest > max_side:
         scale = max_side / longest
         chosen = cv2.resize(
@@ -347,18 +358,14 @@ def capture_person_face_b64(frame, x_n, y_n, w_n, h_n, face_cascade):
             interpolation=cv2.INTER_AREA,
         )
     elif longest < min_side:
-        scale = min(3.5, min_side / longest)
+        scale = min(2.0, min_side / longest)
         chosen = cv2.resize(
             chosen,
             (max(1, int(cw * scale)), max(1, int(ch * scale))),
             interpolation=cv2.INTER_LANCZOS4,
         )
 
-    # Edge-preserving denoise to reduce CCTV sensor noise & JPEG blockiness before sharpening
-    try:
-        chosen = cv2.bilateralFilter(chosen, d=5, sigmaColor=24, sigmaSpace=24)
-    except Exception:
-        pass
+    # Skip bilateralFilter to preserve crisp facial details on CCTV crops
 
     # Boost contrast gently only on dark/low-contrast CCTV crops
     try:
@@ -375,8 +382,8 @@ def capture_person_face_b64(frame, x_n, y_n, w_n, h_n, face_cascade):
 
     # Light unsharp mask to crisp up facial/clothing edges
     try:
-        blurred = cv2.GaussianBlur(chosen, (0, 0), sigmaX=0.9)
-        chosen = cv2.addWeighted(chosen, 1.42, blurred, -0.42, 0)
+        blurred = cv2.GaussianBlur(chosen, (0, 0), sigmaX=0.8)
+        chosen = cv2.addWeighted(chosen, 1.35, blurred, -0.35, 0)
     except Exception:
         pass
 
@@ -406,9 +413,10 @@ def process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, 
     best_idx = np.argmax(sub_scores, axis=1)
     best_conf = sub_scores[np.arange(len(sub_scores)), best_idx]
 
-    # Slightly lower threshold for motorcycle (handles motion blur & night lighting)
+    # Slightly lower threshold for motorcycle & animals (handles motion blur, small size & night lighting)
     motor_thresh = max(0.20, min(conf_thresh, conf_thresh * 0.78))
-    min_thresh = min(conf_thresh, motor_thresh)
+    animal_thresh = max(0.24, min(conf_thresh, conf_thresh * 0.85))
+    min_thresh = min(conf_thresh, motor_thresh, animal_thresh)
     mask = best_conf >= min_thresh
 
     boxes_xywh = []
@@ -426,6 +434,9 @@ def process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, 
             conf_val = float(f_conf[i])
             if cls_id == 3:
                 if conf_val < motor_thresh:
+                    continue
+            elif cls_id in ANIMAL_CLASS_IDS:
+                if conf_val < animal_thresh:
                     continue
             elif conf_val < conf_thresh:
                 continue
@@ -461,6 +472,9 @@ def process_frame(frame, session, input_name, in_h, in_w, conf_thresh, tracker, 
                 cy_n = y_n + h_n * 0.5
                 # Ignore objects whose center sits in the bottom exclusion zone (e.g. parked car)
                 if ignore_bottom_ratio > 0.0 and cy_n >= (1.0 - ignore_bottom_ratio):
+                    continue
+                # Reject oversized false-positive motor boxes (e.g. merged with parked car at night)
+                if label == "motor" and (w_n > 0.42 or (w_n * h_n) > 0.14):
                     continue
                 detections.append((cx_n, cy_n, label, (x_n, y_n, w_n, h_n, round(scores[idx], 2))))
 
